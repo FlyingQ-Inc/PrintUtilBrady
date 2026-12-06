@@ -1,0 +1,840 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Brady M211 Labels</title>
+  <link rel="icon" type="image/svg+xml" href="./icon.svg" />
+  <link rel="stylesheet" href="./styles.css" />
+  <script type="importmap">
+    {
+      "imports": {
+        "brady-web-sdk": "./sdk/bundle.js"
+      }
+    }
+  </script>
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Top Header / Printer Bar -->
+    <header class="topbar">
+      <div class="brand">
+        <a class="btn btn-xs btn-ghost" id="hostedHomeLink" href="../../m211-labels.html" hidden title="Back to Flying Q Forge">← Forge</a>
+        <span class="brand-mark" aria-hidden="true">M211</span>
+        <div class="brand-text">
+          <h1>Brady M211 Labels</h1>
+          <span class="brand-sub" id="supplyBadge">M21-750-595-WT · 0.75" Continuous</span>
+        </div>
+      </div>
+
+      <div class="printer-bar">
+        <div class="status-pill" id="connectionPill" data-state="offline">
+          <span class="status-dot"></span>
+          <span id="connectionLabel">Offline Design Mode</span>
+        </div>
+
+        <div class="printer-telemetry" id="printerTelemetry" hidden>
+          <span class="telemetry-chip" id="batteryChip">🔋 —</span>
+          <div class="tape-gauge-chip" id="topTapeGauge" data-level="ok" title="Estimated tape remaining for current label size">
+            <span class="gauge-icon">🎞</span>
+            <div class="gauge-mini-track">
+              <div class="gauge-mini-fill" id="topTapeGaugeFill" style="width: 0%"></div>
+            </div>
+            <span id="supplyChip">—</span>
+          </div>
+          <span class="telemetry-chip" id="printerStatusChip">Ready</span>
+        </div>
+
+        <div class="topbar-actions">
+          <button type="button" class="btn btn-primary" id="connectBtn">Connect M211</button>
+          <button type="button" class="btn btn-ghost" id="feedBtn" hidden title="Feed one blank label">Feed</button>
+          <button type="button" class="btn btn-ghost" id="cutBtn" hidden title="Cut tape">Cut</button>
+          <button type="button" class="btn btn-ghost" id="disconnectBtn" hidden>Disconnect</button>
+          <button type="button" class="btn btn-ghost" id="exportPngBtn" title="Export print-ready 203 dpi PNG (Ctrl+E)">Export PNG</button>
+          <button type="button" class="btn btn-accent" id="printBtn" title="Print to Brady M211 (Ctrl+P)">
+            Print <span class="badge-count" id="printCountBadge">1</span>
+          </button>
+          <button type="button" class="btn btn-danger" id="stopPrintBtn" hidden title="Stop printing after current label (Esc)">
+            Stop Print
+          </button>
+          <button type="button" class="btn btn-icon" id="helpBtn" title="Keyboard shortcuts (?)">?</button>
+        </div>
+      </div>
+    </header>
+
+    <!-- Feedback / Printer Alert Strip -->
+    <div class="alert-strip" id="alertStrip" hidden>
+      <span id="alertText"></span>
+      <div class="alert-actions">
+        <button type="button" class="btn btn-xs btn-primary" id="alertReconnectBtn" hidden>Reconnect M211</button>
+        <button type="button" class="alert-close" id="alertCloseBtn" aria-label="Dismiss">×</button>
+      </div>
+    </div>
+
+    <!-- Main 3-Pane Studio Workspace -->
+    <main class="workspace">
+      <!-- LEFT PANEL: Mode + Label Designer Controls -->
+      <aside class="panel panel-left">
+        <section class="panel-section">
+          <div class="section-head">
+            <h2>Label Guide</h2>
+            <div class="unit-toggle" role="group" aria-label="Units">
+              <button type="button" class="unit-btn active" data-unit="in">in</button>
+              <button type="button" class="unit-btn" data-unit="mm">mm</button>
+            </div>
+          </div>
+
+          <nav class="mode-tabs" id="modeTabs" role="tablist">
+            <button type="button" class="mode-tab active" data-mode="text" role="tab">
+              <span class="mode-title">Text</span>
+              <span class="mode-hint">General</span>
+            </button>
+            <button type="button" class="mode-tab" data-mode="wire-wrap" role="tab">
+              <span class="mode-title">Wire Wrap</span>
+              <span class="mode-hint">Self-Lam / 360°</span>
+            </button>
+            <button type="button" class="mode-tab" data-mode="flag" role="tab">
+              <span class="mode-title">Cable Flag</span>
+              <span class="mode-hint">T-Flag / P-Flag</span>
+            </button>
+            <button type="button" class="mode-tab" data-mode="patch-panel" role="tab">
+              <span class="mode-title">Patch Panel</span>
+              <span class="mode-hint">Port Strip</span>
+            </button>
+            <button type="button" class="mode-tab" data-mode="terminal-block" role="tab">
+              <span class="mode-title">Terminal Block</span>
+              <span class="mode-hint">DIN / Pitch</span>
+            </button>
+          </nav>
+        </section>
+
+        <!-- Supply Cartridge Selector -->
+        <section class="panel-section">
+          <div class="section-head">
+            <h2>Cartridge Supply</h2>
+            <span class="chip-small" id="supplySourceChip">Preset</span>
+          </div>
+          <label class="field" id="supplyPresetField">
+            <span>M21 Cartridge</span>
+            <select id="supplyPresetSelect"></select>
+          </label>
+          <label class="field">
+            <span>Printable Zone (Self-Lam)</span>
+            <select id="selfLamZoneSelect">
+              <option value="auto">Auto (0.375" Band on Self-Lam)</option>
+              <option value="top">Self-Lam Band (0.375" Full-Fill)</option>
+              <option value="full">Full Tape Height (0.75")</option>
+            </select>
+          </label>
+          <div class="sub-box">
+            <div class="section-head">
+              <h2>Print Position Offset (in)</h2>
+              <button type="button" class="btn btn-xs btn-ghost" id="resetOffsetBtn" title="Reset offsets to 0">Reset</button>
+            </div>
+            <div class="grid-2">
+              <label class="field">
+                <span>Cross-Tape (X: Up/Down)</span>
+                <input type="number" id="printXOffset" step="0.02" min="-0.5" max="0.5" value="0" />
+              </label>
+              <label class="field">
+                <span>Along-Tape (Y: L/R)</span>
+                <input type="number" id="printYOffset" step="0.02" min="-0.5" max="0.5" value="0" />
+              </label>
+            </div>
+            <div class="pitch-chips">
+              <button type="button" class="chip-btn" id="nudgeXNegBtn">X -0.06"</button>
+              <button type="button" class="chip-btn" id="nudgeXPosBtn">X +0.06"</button>
+              <button type="button" class="chip-btn" id="nudgeUpBtn">Y -0.06"</button>
+              <button type="button" class="chip-btn" id="nudgeDownBtn">Y +0.06"</button>
+            </div>
+            <p class="hint-text">M211 self-lam: adjust <strong>X</strong> to shift text up/down into the white band.</p>
+          </div>
+          <div class="cartridge-card" id="liveCartridgeCard" hidden>
+            <div class="cartridge-head">
+              <strong id="liveCartridgeName">Detecting cartridge…</strong>
+              <span class="cartridge-badge" id="liveCartridgeBadge">Acknowledged</span>
+            </div>
+            <div class="cartridge-meta" id="liveCartridgeMeta">—</div>
+            <div class="meter-row">
+              <div class="meter-track">
+                <div class="meter-fill" id="liveCartridgeMeter" style="width: 0%"></div>
+              </div>
+              <span class="meter-label" id="liveCartridgeRemain">—</span>
+            </div>
+            <div class="cartridge-est" id="liveCartridgeEstimate">Tape gauge waiting for cartridge…</div>
+            <details class="telemetry-details">
+              <summary>M211 Live Telemetry</summary>
+              <dl class="telemetry-grid" id="liveTelemetryGrid"></dl>
+            </details>
+          </div>
+        </section>
+
+        <!-- MODE: TEXT -->
+        <section class="panel-section mode-panel" data-mode-panel="text">
+          <div class="section-head">
+            <h2>Text Layout</h2>
+          </div>
+          <label class="field">
+            <span>Label Text <small>(use {seq}, {seq2}, {{Col}})</small></span>
+            <textarea id="textContent" rows="3" placeholder="ENTER LABEL TEXT"></textarea>
+          </label>
+          <div class="grid-2">
+            <label class="field">
+              <span>Font</span>
+              <select id="textFont">
+                <option value="sans">Sans (Clean)</option>
+                <option value="mono">Mono (Tech)</option>
+                <option value="condensed">Condensed</option>
+              </select>
+            </label>
+            <label class="field">
+              <span>Alignment</span>
+              <select id="textAlign">
+                <option value="center">Center</option>
+                <option value="left">Left</option>
+                <option value="right">Right</option>
+              </select>
+            </label>
+          </div>
+          <div class="grid-2">
+            <label class="field">
+              <span>Border</span>
+              <select id="textBorder">
+                <option value="none">None</option>
+                <option value="solid">Solid Frame</option>
+                <option value="rounded">Rounded Frame</option>
+                <option value="double">Double Frame</option>
+              </select>
+            </label>
+            <label class="field">
+              <span>Orientation</span>
+              <select id="textRotation">
+                <option value="0">Horizontal (0°)</option>
+                <option value="90">Vertical (90°)</option>
+              </select>
+            </label>
+          </div>
+          <div class="check-row">
+            <label class="check"><input type="checkbox" id="textBold" checked /> Bold</label>
+            <label class="check"><input type="checkbox" id="textItalic" /> Italic</label>
+            <label class="check"><input type="checkbox" id="textInverted" /> Invert</label>
+          </div>
+          <div class="check-row">
+            <label class="check"><input type="checkbox" id="textAutoFit" checked /> Auto-Fit Font</label>
+            <label class="check"><input type="checkbox" id="textAutoLength" checked /> Auto Length</label>
+          </div>
+          <div class="grid-2">
+            <label class="field">
+              <span>Font Size (pt)</span>
+              <input type="number" id="textFontPt" min="6" max="48" step="1" value="18" />
+            </label>
+            <label class="field">
+              <span id="textLengthLabel">Label Length (in)</span>
+              <input type="number" id="textLength" min="0.4" max="24" step="0.1" value="2.0" />
+            </label>
+          </div>
+        </section>
+
+        <!-- MODE: WIRE WRAP -->
+        <section class="panel-section mode-panel" data-mode-panel="wire-wrap" hidden>
+          <div class="section-head">
+            <h2>Wire &amp; Cable Wrap</h2>
+          </div>
+          <label class="field">
+            <span>Cable ID <small>(supports {seq} / {{Col}})</small></span>
+            <textarea id="wrapText" rows="2" placeholder="SW1-P{seq}"></textarea>
+          </label>
+          <label class="field">
+            <span>Cable / Wire Gauge Preset</span>
+            <select id="wrapGaugePreset"></select>
+          </label>
+          <div class="grid-2">
+            <label class="field">
+              <span>Cable OD (mm)</span>
+              <input type="number" id="wrapCableOd" min="1.5" max="30" step="0.2" value="6.2" />
+            </label>
+            <label class="field">
+              <span>Overlap Factor</span>
+              <input type="number" id="wrapMultiplier" min="1.1" max="2.5" step="0.1" value="1.5" />
+            </label>
+          </div>
+          <div class="grid-2">
+            <label class="field">
+              <span>Repeat Lines</span>
+              <select id="wrapRepeatMode">
+                <option value="auto">Auto-Fill 360°</option>
+                <option value="fixed">Fixed Count</option>
+              </select>
+            </label>
+            <label class="field">
+              <span>Fixed Repeats</span>
+              <input type="number" id="wrapRepeatCount" min="1" max="8" step="1" value="3" />
+            </label>
+          </div>
+          <div class="grid-2">
+            <label class="field">
+              <span>Orientation</span>
+              <select id="wrapOrientation">
+                <option value="horizontal">Stacked Horizontal</option>
+                <option value="vertical">Rotated 90°</option>
+              </select>
+            </label>
+            <label class="field">
+              <span>Font</span>
+              <select id="wrapFont">
+                <option value="mono">Mono (Tech)</option>
+                <option value="sans">Sans (Clean)</option>
+                <option value="condensed">Condensed</option>
+              </select>
+            </label>
+          </div>
+          <div class="check-row">
+            <label class="check"><input type="checkbox" id="wrapAutoLength" checked /> Auto Length from OD</label>
+            <label class="check"><input type="checkbox" id="wrapDividers" /> Dashed Guides</label>
+          </div>
+          <label class="field" id="wrapManualLengthField">
+            <span id="wrapLengthLabel">Manual Wrap Length (in)</span>
+            <input type="number" id="wrapLength" min="0.5" max="8" step="0.05" value="1.25" />
+          </label>
+        </section>
+
+        <!-- MODE: CABLE FLAG -->
+        <section class="panel-section mode-panel" data-mode-panel="flag" hidden>
+          <div class="section-head">
+            <h2>Cable Flag</h2>
+          </div>
+          <div class="grid-2">
+            <label class="field">
+              <span>Flag Style</span>
+              <select id="flagType">
+                <option value="t-flag">T-Flag (Side-by-Side)</option>
+                <option value="p-flag">P-Flag (180° Back)</option>
+              </select>
+            </label>
+            <label class="field">
+              <span>Border</span>
+              <select id="flagBorder">
+                <option value="solid">Solid Frame</option>
+                <option value="rounded">Rounded</option>
+                <option value="none">None</option>
+              </select>
+            </label>
+          </div>
+          <label class="field">
+            <span>Face A (Left Wing)</span>
+            <textarea id="flagFaceA" rows="2" placeholder="FROM: SW1-G0/{seq}"></textarea>
+          </label>
+          <div class="check-row">
+            <label class="check"><input type="checkbox" id="flagMirror" /> Mirror Face A to Face B</label>
+            <label class="check"><input type="checkbox" id="flagFoldTicks" checked /> Fold Center Ticks</label>
+          </div>
+          <label class="field" id="flagFaceBField">
+            <span>Face B (Right Wing)</span>
+            <textarea id="flagFaceB" rows="2" placeholder="TO: AP-FL2-{seq}"></textarea>
+          </label>
+          <div class="grid-2">
+            <label class="field">
+              <span id="flagWingLabel">Wing Length (in)</span>
+              <input type="number" id="flagWingLength" min="0.4" max="3.0" step="0.05" value="0.9" />
+            </label>
+            <label class="field">
+              <span>Cable Wrap Gap (mm)</span>
+              <input type="number" id="flagWrapGap" min="2" max="25" step="1" value="8" />
+            </label>
+          </div>
+        </section>
+
+        <!-- MODE: PATCH PANEL -->
+        <section class="panel-section mode-panel" data-mode-panel="patch-panel" hidden>
+          <div class="section-head">
+            <h2>Patch Panel Strip</h2>
+          </div>
+          <div class="grid-2">
+            <label class="field">
+              <span>Ports</span>
+              <input type="number" id="patchCount" min="1" max="48" step="1" value="6" />
+            </label>
+            <label class="field">
+              <span>Port Pitch (mm)</span>
+              <input type="number" id="patchPitchMm" min="6" max="40" step="0.1" value="15.0" />
+            </label>
+          </div>
+          <div class="grid-2">
+            <label class="field">
+              <span>Group Every N Ports</span>
+              <input type="number" id="patchGroupSize" min="0" max="24" step="1" value="0" />
+            </label>
+            <label class="field">
+              <span>Group Gap (mm)</span>
+              <input type="number" id="patchGroupGapMm" min="0" max="30" step="0.5" value="6.0" />
+            </label>
+          </div>
+          <div class="grid-2">
+            <label class="field">
+              <span>Port Source</span>
+              <select id="patchLabelSource">
+                <option value="auto">Auto Numbered</option>
+                <option value="custom">Custom List</option>
+              </select>
+            </label>
+            <label class="field">
+              <span>Dividers</span>
+              <select id="patchSeparators">
+                <option value="lines">Full Lines</option>
+                <option value="ticks">Edge Ticks</option>
+                <option value="none">None</option>
+              </select>
+            </label>
+          </div>
+          <div id="patchAutoFields">
+            <div class="grid-2">
+              <label class="field">
+                <span>Prefix</span>
+                <input type="text" id="patchPrefix" value="1A-" />
+              </label>
+              <label class="field">
+                <span>Start #</span>
+                <input type="number" id="patchStart" value="1" step="1" />
+              </label>
+            </div>
+            <div class="grid-2">
+              <label class="field">
+                <span>Zero-Pad Width</span>
+                <input type="number" id="patchPad" min="0" max="5" value="2" />
+              </label>
+              <label class="field">
+                <span>Sub-Line (optional)</span>
+                <input type="text" id="patchSubLabel" placeholder="VLAN 20" />
+              </label>
+            </div>
+          </div>
+          <label class="field" id="patchCustomField" hidden>
+            <span>Custom Port Labels (comma or newline separated)</span>
+            <textarea id="patchCustomLabels" rows="3" placeholder="P01, P02, P03, P04, P05, P06"></textarea>
+          </label>
+          <div class="check-row">
+            <label class="check"><input type="checkbox" id="patchOuterBorder" checked /> Outer Border</label>
+            <label class="check"><input type="checkbox" id="patchContinueBatch" checked /> Continue # Across Batch</label>
+          </div>
+        </section>
+
+        <!-- MODE: TERMINAL BLOCK -->
+        <section class="panel-section mode-panel" data-mode-panel="terminal-block" hidden>
+          <div class="section-head">
+            <h2>Terminal Block Strip</h2>
+          </div>
+          <div class="grid-2">
+            <label class="field">
+              <span>Terminals</span>
+              <input type="number" id="termCount" min="1" max="48" step="1" value="8" />
+            </label>
+            <label class="field">
+              <span>Pitch (mm)</span>
+              <input type="number" id="termPitchMm" min="3" max="30" step="0.02" value="6.2" />
+            </label>
+          </div>
+          <div class="pitch-chips" id="termPitchChips">
+            <button type="button" class="chip-btn" data-pitch="5.08">5.08mm</button>
+            <button type="button" class="chip-btn" data-pitch="5.2">5.2mm</button>
+            <button type="button" class="chip-btn" data-pitch="6.2">6.2mm</button>
+            <button type="button" class="chip-btn" data-pitch="7.62">7.62mm</button>
+            <button type="button" class="chip-btn" data-pitch="8.2">8.2mm</button>
+            <button type="button" class="chip-btn" data-pitch="10.0">10mm</button>
+          </div>
+          <div class="grid-2">
+            <label class="field">
+              <span>Orientation</span>
+              <select id="termOrientation">
+                <option value="vertical">Vertical (DIN Rail)</option>
+                <option value="horizontal">Horizontal</option>
+              </select>
+            </label>
+            <label class="field">
+              <span>Dividers</span>
+              <select id="termSeparators">
+                <option value="lines">Full Lines</option>
+                <option value="ticks">Edge Ticks</option>
+                <option value="none">None</option>
+              </select>
+            </label>
+          </div>
+          <label class="field">
+            <span>Label Source</span>
+            <select id="termLabelSource">
+              <option value="auto">Auto Numbered</option>
+              <option value="custom">Custom List</option>
+            </select>
+          </label>
+          <div id="termAutoFields">
+            <div class="grid-3">
+              <label class="field">
+                <span>Prefix</span>
+                <input type="text" id="termPrefix" value="T" />
+              </label>
+              <label class="field">
+                <span>Start</span>
+                <input type="number" id="termStart" value="1" />
+              </label>
+              <label class="field">
+                <span>Pad</span>
+                <input type="number" id="termPad" min="0" max="4" value="0" />
+              </label>
+            </div>
+          </div>
+          <label class="field" id="termCustomField" hidden>
+            <span>Custom Terminals (comma or newline)</span>
+            <textarea id="termCustomLabels" rows="3" placeholder="L1, L2, L3, N, PE, +24V, 0V, COM"></textarea>
+          </label>
+          <div class="check-row">
+            <label class="check"><input type="checkbox" id="termOuterBorder" checked /> Outer Border</label>
+            <label class="check"><input type="checkbox" id="termContinueBatch" checked /> Continue # Across Batch</label>
+          </div>
+        </section>
+      </aside>
+
+      <!-- CENTER STAGE: Live True-Scale Preview & Batch Filmstrip -->
+      <section class="stage">
+        <div class="stage-toolbar">
+          <div class="stage-meta">
+            <span class="meta-pill" id="dimsReadout">2.00" × 0.75" (50.8 × 19.1 mm)</span>
+            <span class="meta-pill" id="pxReadout">406 × 152 px @ 203 dpi</span>
+          </div>
+          <div class="stage-controls">
+            <div class="fit-group" id="contentFitControls" title="Scale lines dynamically based on each label's content">
+              <select id="layoutFitSelect" class="select-compact" aria-label="Content fit mode">
+                <option value="scale-each">Balanced Single-Line (No Wrap)</option>
+                <option value="smart-fill">Wrap Long Lines</option>
+                <option value="uniform">Uniform Size</option>
+              </select>
+              <select id="lineBalanceSelect" class="select-compact" aria-label="Line balance">
+                <option value="auto">Balance: Auto</option>
+                <option value="top-heavy">Line 1 Larger</option>
+                <option value="equal">Equal 50/50</option>
+                <option value="bottom-heavy">Line 2 Larger</option>
+              </select>
+              <label class="check check-compact" id="overrideThisLabelWrap" hidden title="Apply fit/balance only to the currently previewed label">
+                <input type="checkbox" id="overrideThisLabelToggle" /> This label only
+              </label>
+            </div>
+            <button type="button" class="btn btn-xs btn-ghost" id="undoBtn" title="Undo (Ctrl+Z)">Undo</button>
+            <button type="button" class="btn btn-xs btn-ghost" id="redoBtn" title="Redo (Ctrl+Shift+Z)">Redo</button>
+            <div class="zoom-group">
+              <button type="button" class="btn btn-xs btn-ghost active" data-zoom="fit">Fit</button>
+              <button type="button" class="btn btn-xs btn-ghost" data-zoom="2">2×</button>
+              <button type="button" class="btn btn-xs btn-ghost" data-zoom="3">3×</button>
+            </div>
+            <label class="check check-compact" title="Preview 1-bit monochrome thermal output">
+              <input type="checkbox" id="thermalPreviewToggle" /> 1-bit Thermal
+            </label>
+          </div>
+        </div>
+
+        <div class="canvas-viewport" id="canvasViewport">
+          <div class="tape-frame">
+            <div class="ruler-top" id="rulerTop"></div>
+            <div class="tape-body">
+              <canvas id="previewCanvas"></canvas>
+            </div>
+            <div class="tape-caption" id="tapeCaption">Label 1 of 1</div>
+          </div>
+        </div>
+
+        <!-- Batch Queue / Selective Print Picker -->
+        <div class="filmstrip-bar" id="filmstripBar">
+          <div class="filmstrip-head">
+            <span id="filmstripSummary">Single Label (1 total)</span>
+            <div class="queue-tools" id="queueTools" hidden>
+              <input type="text" id="queueSearchInput" class="input-compact" placeholder="Filter labels…" aria-label="Filter batch labels" />
+              <input type="text" id="queueRangeInput" class="input-compact input-range" placeholder="Range: 1-4, 8, 12" aria-label="Select label number range" />
+              <button type="button" class="btn btn-xs btn-ghost" id="queueRangeApplyBtn" title="Select only these label numbers">Pick</button>
+              <button type="button" class="btn btn-xs btn-ghost" id="queueSelectAllBtn">All</button>
+              <button type="button" class="btn btn-xs btn-ghost" id="queueSelectNoneBtn">None</button>
+              <button type="button" class="btn btn-xs btn-ghost" id="queueSelectFilteredBtn" hidden>Select Filtered</button>
+              <button type="button" class="btn btn-xs btn-ghost" id="queueExpandBtn" title="Expand checklist for large batches">Expand</button>
+            </div>
+            <div class="filmstrip-nav">
+              <button type="button" class="btn btn-xs btn-ghost" id="prevItemBtn">← Prev</button>
+              <button type="button" class="btn btn-xs btn-ghost" id="nextItemBtn">Next →</button>
+            </div>
+          </div>
+          <div class="filmstrip-list" id="filmstripList"></div>
+        </div>
+      </section>
+
+      <!-- RIGHT PANEL: Serialization / CSV Batch + Print Options + Templates -->
+      <aside class="panel panel-right">
+        <!-- Batch / Data Engine -->
+        <section class="panel-section">
+          <div class="section-head">
+            <h2>Data &amp; Batch</h2>
+            <span class="chip-small" id="batchCountChip">1 label</span>
+          </div>
+
+          <div class="segmented" id="batchTabs">
+            <button type="button" class="seg-btn active" data-batch="single">Single</button>
+            <button type="button" class="seg-btn" data-batch="sequence">Sequence</button>
+            <button type="button" class="seg-btn" data-batch="csv">Excel / CSV</button>
+          </div>
+
+          <!-- Sequence Controls -->
+          <div id="batchSequencePanel" class="batch-subpanel" hidden>
+            <p class="hint-text">Use <code>{seq}</code> (and optional <code>{seq2}</code>) in your label text.</p>
+            <div class="grid-2">
+              <label class="field">
+                <span>Type</span>
+                <select id="seq1Type">
+                  <option value="numeric">Numeric (01, 02…)</option>
+                  <option value="alpha-upper">Alpha (A, B…)</option>
+                  <option value="alpha-lower">alpha (a, b…)</option>
+                  <option value="hex">Hex (01..FF)</option>
+                </select>
+              </label>
+              <label class="field">
+                <span>Start</span>
+                <input type="text" id="seq1Start" value="1" />
+              </label>
+            </div>
+            <div class="grid-3">
+              <label class="field">
+                <span>Count</span>
+                <input type="number" id="seq1Count" min="1" max="250" value="8" />
+              </label>
+              <label class="field">
+                <span>Step</span>
+                <input type="number" id="seq1Step" value="1" />
+              </label>
+              <label class="field">
+                <span>Pad</span>
+                <input type="number" id="seq1Pad" min="0" max="8" value="2" />
+              </label>
+            </div>
+
+            <label class="check">
+              <input type="checkbox" id="useSeq2" /> Add secondary <code>{seq2}</code>
+            </label>
+
+            <div id="seq2Box" class="sub-box" hidden>
+              <div class="grid-2">
+                <label class="field">
+                  <span>{seq2} Type</span>
+                  <select id="seq2Type">
+                    <option value="alpha-upper">Alpha (A, B…)</option>
+                    <option value="numeric">Numeric</option>
+                    <option value="hex">Hex</option>
+                  </select>
+                </label>
+                <label class="field">
+                  <span>Combine</span>
+                  <select id="seqCombine">
+                    <option value="parallel">Parallel (1-A, 2-B)</option>
+                    <option value="nested">Nested (1-A, 1-B, 2-A…)</option>
+                  </select>
+                </label>
+              </div>
+              <div class="grid-3">
+                <label class="field">
+                  <span>Start</span>
+                  <input type="text" id="seq2Start" value="A" />
+                </label>
+                <label class="field">
+                  <span>Count</span>
+                  <input type="number" id="seq2Count" min="1" max="50" value="4" />
+                </label>
+                <label class="field">
+                  <span>Pad</span>
+                  <input type="number" id="seq2Pad" min="0" max="6" value="0" />
+                </label>
+              </div>
+            </div>
+          </div>
+
+          <!-- Excel / CSV Controls -->
+          <div id="batchCsvPanel" class="batch-subpanel" hidden>
+            <div class="csv-actions">
+              <label class="btn btn-xs btn-primary file-btn">
+                Import Excel / CSV
+                <input type="file" id="csvFileInput" accept=".xlsx,.csv,.tsv,.txt" hidden />
+              </label>
+              <button type="button" class="btn btn-xs btn-ghost" id="csvSampleBtn">Sample</button>
+              <button type="button" class="btn btn-xs btn-ghost btn-danger-ghost" id="csvClearBtn">Clear</button>
+            </div>
+
+            <div class="sheet-bar" id="excelSheetBar" hidden>
+              <label class="field flex-1">
+                <span id="excelFileLabel">Worksheet</span>
+                <select id="excelSheetSelect"></select>
+              </label>
+            </div>
+
+            <label class="field">
+              <span>Spreadsheet Data <small>(Excel, CSV, or paste from Sheets)</small></span>
+              <textarea id="csvText" rows="4" placeholder="Cable,From,To&#10;CBL-01,SW1-P01,AP-LOBBY&#10;CBL-02,SW1-P02,AP-CONF"></textarea>
+            </label>
+            <label class="check">
+              <input type="checkbox" id="csvHasHeader" checked /> First row contains column headers
+            </label>
+
+            <!-- Line 1 / Line 2 Column Mapper + Reverse Other End -->
+            <div id="csvLineMapBox" class="sub-box" hidden>
+              <div class="section-head">
+                <h2>Label Lines &amp; Cable Ends</h2>
+                <button type="button" class="btn btn-xs btn-ghost" id="csvSwapLinesBtn" title="Swap Line 1 and Line 2 columns">⇄ Swap</button>
+              </div>
+              <div class="grid-2">
+                <label class="field">
+                  <span>Line 1 Column</span>
+                  <select id="csvLine1Col"></select>
+                </label>
+                <label class="field">
+                  <span>Line 1 Prefix</span>
+                  <input type="text" id="csvLine1Prefix" placeholder="optional" />
+                </label>
+              </div>
+              <div class="grid-2">
+                <label class="field">
+                  <span>Line 2 Column</span>
+                  <select id="csvLine2Col"></select>
+                </label>
+                <label class="field">
+                  <span>Line 2 Prefix</span>
+                  <input type="text" id="csvLine2Prefix" placeholder="optional" />
+                </label>
+              </div>
+              <label class="check">
+                <input type="checkbox" id="csvReverseOtherEnd" />
+                Reverse for other end of cable (A→B &amp; B→A)
+              </label>
+              <label class="field" id="csvPairOrderField" hidden>
+                <span>Cable Pair Print Order</span>
+                <select id="csvPairOrder">
+                  <option value="paired">Paired (A→B, B→A per cable)</option>
+                  <option value="grouped">Grouped (All A-Ends, then All B-Ends)</option>
+                </select>
+              </label>
+              <p class="hint-text" id="csvLineMapHint"></p>
+            </div>
+
+            <div class="column-chips" id="csvColumnChips"></div>
+
+            <div id="csvStripOptions" class="sub-box" hidden>
+              <label class="check">
+                <input type="checkbox" id="csvFillStripCells" /> Fill strip cells from spreadsheet rows
+              </label>
+              <div class="grid-2" id="csvStripColSelects" hidden>
+                <label class="field">
+                  <span>Primary Column</span>
+                  <select id="csvStripCol"></select>
+                </label>
+                <label class="field">
+                  <span>Sub-Line Column</span>
+                  <select id="csvStripSubCol"></select>
+                </label>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- Print Options -->
+        <section class="panel-section">
+          <div class="section-head">
+            <h2>Print Options</h2>
+          </div>
+          <div class="grid-2">
+            <label class="field">
+              <span>Copies</span>
+              <input type="number" id="printCopies" min="1" max="99" value="1" />
+            </label>
+            <label class="field">
+              <span>Cut / Tape Mode</span>
+              <select id="printCutOption">
+                <option value="EndOfJob">Save Tape — Chain &amp; Cut at End</option>
+                <option value="Never">Save Tape — No Tail Feed (Manual Cut)</option>
+                <option value="EndOfLabel">Cut Each Label (Stoppable)</option>
+                <option value="UsePrinterSettings">Printer Default</option>
+              </select>
+            </label>
+          </div>
+          <label class="check">
+            <input type="checkbox" id="printCollate" checked /> Collate batch copies (A, B, A, B)
+          </label>
+          <div class="inline-row">
+            <label class="check flex-1">
+              <input type="checkbox" id="lowTapeStopToggle" checked /> Stop print on low tape
+            </label>
+            <label class="field low-tape-field">
+              <span>Min labels</span>
+              <input type="number" id="lowTapeMinLabels" min="1" max="50" value="4" />
+            </label>
+          </div>
+          <details class="advanced-details">
+            <summary>M211 Hardware Settings</summary>
+            <div class="inline-row">
+              <label class="field flex-1">
+                <span>Auto-Shutoff (min)</span>
+                <input type="number" id="autoShutoffInput" min="0" max="240" value="15" />
+              </label>
+              <button type="button" class="btn btn-xs btn-ghost" id="applyShutoffBtn">Apply</button>
+            </div>
+            <button type="button" class="btn btn-xs btn-ghost full-width" id="forgetOwnershipBtn">
+              Clear Saved M211 Ownership ID
+            </button>
+            <p class="hint-text">
+              Tip: If the M211 LED stays solid blue from your phone, hold the M211 power button for 5s to release ownership, then click Connect M211.
+            </p>
+          </details>
+        </section>
+
+        <!-- Saved Templates -->
+        <section class="panel-section templates-section">
+          <div class="section-head">
+            <h2>Saved Templates</h2>
+            <button type="button" class="btn btn-xs btn-ghost" id="saveTemplateBtn" title="Save current design (Ctrl+S)">+ Save</button>
+          </div>
+          <div class="template-list" id="templateList">
+            <p class="hint-text">No saved templates yet.</p>
+          </div>
+        </section>
+      </aside>
+    </main>
+  </div>
+
+  <!-- Save Template Modal -->
+  <dialog class="modal" id="saveTemplateModal">
+    <form method="dialog" class="modal-card" id="saveTemplateForm">
+      <h3>Save Label Template</h3>
+      <label class="field">
+        <span>Template Name</span>
+        <input type="text" id="templateNameInput" required placeholder="e.g. Cat6 Wire Wrap 0.75" />
+      </label>
+      <div class="modal-actions">
+        <button type="button" class="btn btn-ghost" id="cancelTemplateBtn">Cancel</button>
+        <button type="submit" class="btn btn-accent">Save Template</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Keyboard Shortcuts Overlay -->
+  <dialog class="modal" id="helpModal">
+    <div class="modal-card">
+      <div class="section-head">
+        <h3>Keyboard Shortcuts</h3>
+        <button type="button" class="btn btn-xs btn-ghost" id="closeHelpBtn">Close</button>
+      </div>
+      <table class="shortcuts-table">
+        <tbody>
+          <tr><td><kbd>Ctrl</kbd>+<kbd>P</kbd></td><td>Print current label / batch to M211</td></tr>
+          <tr><td><kbd>Esc</kbd></td><td>Stop active print job after current label</td></tr>
+          <tr><td><kbd>Ctrl</kbd>+<kbd>E</kbd></td><td>Export active label as 203 dpi PNG</td></tr>
+          <tr><td><kbd>Ctrl</kbd>+<kbd>S</kbd></td><td>Save current design as a template</td></tr>
+          <tr><td><kbd>Ctrl</kbd>+<kbd>Z</kbd> / <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Z</kbd></td><td>Undo / Redo</td></tr>
+          <tr><td><kbd>Alt</kbd>+<kbd>1</kbd> .. <kbd>Alt</kbd>+<kbd>5</kbd></td><td>Switch label guide mode</td></tr>
+          <tr><td><kbd>Alt</kbd>+<kbd>←</kbd> / <kbd>Alt</kbd>+<kbd>→</kbd></td><td>Previous / Next label in batch</td></tr>
+          <tr><td><kbd>?</kbd></td><td>Toggle this shortcuts overlay</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </dialog>
+
+  <script type="module" src="./js/main.js"></script>
+</body>
+</html>

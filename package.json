@@ -1,0 +1,16 @@
+{
+  "name": "m211-labels",
+  "version": "1.0.0",
+  "description": "Desktop label studio for the Brady M211 Bluetooth label printer powered by the official Brady Web SDK.",
+  "type": "module",
+  "private": true,
+  "scripts": {
+    "start": "node server.mjs",
+    "test": "node --test tests/*.test.mjs",
+    "build:static": "node scripts/build-static.mjs"
+  },
+  "dependencies": {
+    "@bradycorporation/brady-web-sdk": "^3.3.4",
+    "read-excel-file": "^9.3.24"
+  }
+}
