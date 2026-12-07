@@ -17,10 +17,12 @@ Designed for telecom, datacom, and electrical field crews who want full desktop 
   - **Cable Flag**: T-Flag and P-Flag (180° back wing), mirrored or independent From/To wings, and center fold alignment ticks.
   - **Patch Panel**: Exact mm port pitch (6–40 mm), group gaps (e.g., 4×6-port blocks), dividers, auto-numbering or custom lists, and optional VLAN/sub-line.
   - **Terminal Block**: DIN-rail pitch chips (`5.08`–`10.0 mm`), vertical/horizontal orientation, dividers, and sequential or custom lists.
+- **Single-Label & Batch Cable-End Reversal (`A→B` & `B→A`)**:
+  - **Single-Label A/B Cable Ends**: In **Single** mode for **Text**, **Wire Wrap**, and **Cable Flag**, check **Print A/B cable ends** to automatically emit both `[A]` and `[B⇄]` labels (swapping the first two lines while keeping later lines intact, or swapping Flag Face A and Face B when Mirror is off) with inline validation and linked pair selection.
 - **Excel (`.xlsx`) & CSV Batch Workflows**:
   - **Native `.xlsx` Multi-Sheet Import**: Parsed inside a bounded Node `worker_threads` worker (`read-excel-file`, 4s timeout, 128 MB memory cap) with worksheet picker and one-click **Clear**.
   - **Line 1 / Line 2 Column Picker**: Dropdowns show Row 1 sample values alongside headers, optional prefixes, and quick `⇄ Swap`.
-  - **Reverse for Other End of Cable (`A→B` & `B→A`)**: Automatically generates both cable ends (Paired `A→B, B→A` or Grouped `All A-Ends, then All B-Ends`) and links each pair by `pairId` so checking a cable selects both ends together.
+  - **Batch Reverse for Other End of Cable (`A→B` & `B→A`)**: Automatically generates both cable ends across imported spreadsheets (Paired `A→B, B→A` or Grouped `All A-Ends, then All B-Ends`) and links each pair by `pairId` so checking a cable selects both ends together.
   - **Selective Batch Printing (up to 500 labels)**: Per-item checkboxes, live search filter + **Select Filtered**, print-dialog range picker (`1-4, 8, 12-15`), `All` / `None`, and an expandable multi-column checklist for 80+ label sites.
 - **Serialization & Templates**:
   - `{seq}` and secondary `{seq2}` (Numeric, A–Z, a–z, Hex; parallel or nested).
@@ -90,4 +92,4 @@ Web Bluetooth works **out of the box** in Google Chrome and Microsoft Edge on Wi
 npm test
 ```
 
-Includes 19 automated unit and integration tests covering sequence/CSV/Excel parsing, static browser runtime & `localStorage` templates, cable-end pair reversal, range selection, M211 supply telemetry & `0.87"` tape-remaining math, concurrent atomic template writes, corrupt store preservation, localhost same-port origin enforcement, and bounded sparse-workbook `.xlsx` parsing. Hardened through two read-only Codex adversarial audits.
+Includes 21 automated unit and integration tests covering sequence/CSV/Excel parsing, static browser runtime & `localStorage` templates, single-label and batch cable-end pair reversal, range selection, M211 supply telemetry & `0.87"` tape-remaining math, concurrent atomic template writes, corrupt store preservation, localhost same-port origin enforcement, and bounded sparse-workbook `.xlsx` parsing. Hardened through two read-only Codex adversarial audits.

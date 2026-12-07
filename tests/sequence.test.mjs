@@ -6,8 +6,56 @@ import {
   parseSelectionRanges,
   interpolateTemplate,
   expandBatchItems,
+  expandBatchResult,
   buildStripCells,
 } from "../public/js/sequence.js";
+
+test("Single A/B reverses Text and Wire Wrap endpoints while keeping later lines", () => {
+  const content = "Rack {seq}\nSwitch 2\n\nCable ID 7";
+  const forward = "Rack 01\nSwitch 2\n\nCable ID 7";
+  const reverse = "Switch 2\nRack 01\n\nCable ID 7";
+  for (const mode of ["text", "wire-wrap"]) {
+    const state = { mode, text: { content }, wireWrap: { text: content } };
+    const ordinary = expandBatchResult(state);
+    assert.deepEqual(ordinary.items.map((item) => item.primaryText), [forward]);
+
+    state.batch = { mode: "single", singleReverseOtherEnd: true };
+    const pair = expandBatchResult(state);
+    assert.equal(pair.totalRequested, 2);
+    assert.deepEqual(
+      pair.items.map(({ index, primaryText, endTag, pairId }) => [index, primaryText, endTag, pairId]),
+      [[0, forward, "A", 0], [1, reverse, "B⇄", 0]]
+    );
+  }
+});
+
+test("Single A/B swaps flag faces and requires two populated endpoints", () => {
+  const batch = { mode: "single", singleReverseOtherEnd: true };
+  const state = { mode: "flag", flag: { faceA: "Rack\nPort 1", faceB: "Switch 2" }, batch };
+  const pair = expandBatchResult(state);
+  assert.deepEqual(
+    pair.items.map(({ primaryText, secondaryText }) => [primaryText, secondaryText]),
+    [["Rack\nPort 1", "Switch 2"], ["Switch 2", "Rack\nPort 1"]]
+  );
+
+  for (const incomplete of [
+    { ...state, flag: { ...state.flag, mirror: true } },
+    { ...state, flag: { ...state.flag, faceB: " " } },
+    { mode: "text", text: { content: "Rack\n \nCable ID 7" }, batch },
+    { mode: "wire-wrap", wireWrap: { text: "Rack" }, batch },
+  ]) {
+    const result = expandBatchResult(incomplete);
+    assert.ok(result.singlePairError);
+    assert.equal(result.totalRequested, 0);
+    assert.equal(result.items.length, 1);
+    assert.equal(result.items[0].pairId, null);
+  }
+  for (const mode of ["patch-panel", "terminal-block"]) {
+    const result = expandBatchResult({ mode, batch });
+    assert.equal(result.totalRequested, 1);
+    assert.equal(result.singlePairError, "");
+  }
+});
 
 test("generateSequenceValues supports padded numeric, alpha, and hex sequences", () => {
   assert.deepEqual(

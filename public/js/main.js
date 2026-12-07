@@ -10,6 +10,7 @@ import {
 } from "./supplies.js";
 import {
   expandBatchResult,
+  supportsCableEndReversal,
   parseDelimitedText,
   parseSelectionRanges,
   MAX_BATCH_ITEMS,
@@ -115,6 +116,7 @@ function createDefaultState() {
     },
     batch: {
       mode: "single",
+      singleReverseOtherEnd: false,
       seq1: { type: "numeric", start: "1", count: 8, step: 1, padWidth: 2 },
       useSeq2: false,
       seq2: { type: "alpha-upper", start: "A", count: 4, step: 1, padWidth: 0 },
@@ -453,6 +455,9 @@ function syncControlsFromState() {
   document.querySelectorAll("#batchTabs .seg-btn").forEach((btn) => {
     btn.classList.toggle("active", btn.dataset.batch === state.batch.mode);
   });
+  $("batchSinglePanel").hidden =
+    state.batch.mode !== "single" || !supportsCableEndReversal(state.mode);
+  $("singleReverseOtherEnd").checked = Boolean(state.batch.singleReverseOtherEnd);
   $("batchSequencePanel").hidden = state.batch.mode !== "sequence";
   $("batchCsvPanel").hidden = state.batch.mode !== "csv";
 
@@ -684,6 +689,10 @@ function renderTapeGauge() {
       : `${lblText} remaining at ${lastRenderedLabelLengthIn.toFixed(2)}" (~${(est.remainingIn / 12).toFixed(1)} ft)`;
 }
 
+function updatePrintAvailability() {
+  $("printBtn").disabled = Boolean(printerSnapshot.busy || isPrinting || batchMeta.singlePairError);
+}
+
 function renderPrinterStatus() {
   const p = printerSnapshot;
   const connected = Boolean(p.connected);
@@ -710,7 +719,7 @@ function renderPrinterStatus() {
   $("cutBtn").disabled = Boolean(p.busy || isPrinting);
   $("disconnectBtn").disabled = Boolean(p.busy || isPrinting);
   $("printBtn").hidden = activelyPrinting;
-  $("printBtn").disabled = Boolean(p.busy || isPrinting);
+  updatePrintAvailability();
   $("stopPrintBtn").hidden = !activelyPrinting;
   $("stopPrintBtn").disabled = Boolean(p.cancelRequested || cancelBeforeSend);
   $("stopPrintBtn").textContent =
@@ -845,20 +854,21 @@ function getSelectedIndicesList(totalCount) {
   return out;
 }
 
+function isCableEnd(item) {
+  return item?.pairId != null && Boolean(item.endTag);
+}
+
 function getPartnerIndicesForItem(index) {
   const item = batchItems[index];
-  if (!item || item.pairId === null || item.pairId === undefined) return [index];
-  // When Reverse Other End is active, link both [A] and [B⇄] of the same cable row together.
-  if (!state.batch?.csvReverseOtherEnd) return [index];
+  if (!isCableEnd(item)) return [index];
   const indices = [];
   for (let i = 0; i < batchItems.length; i++) {
-    if (batchItems[i].pairId === item.pairId) indices.push(i);
+    if (isCableEnd(batchItems[i]) && batchItems[i].pairId === item.pairId) indices.push(i);
   }
-  return indices.length > 0 ? indices : [index];
+  return indices;
 }
 
 function expandSelectionWithCablePairs(indexSet) {
-  if (!state.batch?.csvReverseOtherEnd) return indexSet;
   const expanded = new Set();
   for (const idx of indexSet) {
     for (const pIdx of getPartnerIndicesForItem(idx)) {
@@ -902,15 +912,17 @@ function renderFilmstrip() {
   const selectedIndices = getSelectedIndicesList(totalLabels);
   const selectedCount = selectedIndices.length;
   const copies = Math.max(1, Number(state.print.copies) || 1);
-  const totalCopies = selectedCount * copies;
+  const totalCopies = batchMeta.singlePairError ? 0 : selectedCount * copies;
 
   $("batchCountChip").textContent = isMulti
     ? `${selectedCount}/${totalLabels} sel`
     : "1 label";
   $("printCountBadge").textContent = String(totalCopies);
-  $("filmstripSummary").textContent = !isMulti
-    ? `Single label (${totalCopies} to print)`
-    : `${selectedCount} of ${totalLabels} selected (${totalCopies} to print)`;
+  $("filmstripSummary").textContent = batchMeta.singlePairError
+    ? "A/B pair incomplete"
+    : !isMulti
+      ? `Single label (${totalCopies} to print)`
+      : `${selectedCount} of ${totalLabels} selected (${totalCopies} to print)`;
 
   $("prevItemBtn").disabled = activeBatchIndex <= 0;
   $("nextItemBtn").disabled = activeBatchIndex >= totalLabels - 1;
@@ -1014,6 +1026,13 @@ function renderAll() {
 
   batchItems = expanded.items.map((item, idx) => attachOverrideToItem(item, idx));
   batchMeta = expanded;
+  const pairHint = $("singlePairHint");
+  pairHint.hidden = $("batchSinglePanel").hidden || !state.batch.singleReverseOtherEnd;
+  const hint = batchMeta.singlePairError || (state.mode === "flag"
+    ? "The second label swaps the two flag faces."
+    : "The second label swaps the first two lines.");
+  if (pairHint.textContent !== hint) pairHint.textContent = hint;
+  updatePrintAvailability();
   if (activeBatchIndex >= batchItems.length) {
     activeBatchIndex = Math.max(0, batchItems.length - 1);
   }
@@ -1164,6 +1183,10 @@ async function exportCurrentPng() {
 
 async function handlePrint() {
   if (isPrinting || printerSnapshot.busy) {
+    return;
+  }
+  if (batchMeta.singlePairError) {
+    showAlert(batchMeta.singlePairError, "warning");
     return;
   }
   if (!printerSnapshot.connected) {
@@ -1433,13 +1456,13 @@ function bindEvents() {
     const raw = $("queueRangeInput").value.trim();
     if (!raw) return;
     let picked;
-    if (state.batch?.csvReverseOtherEnd && batchItems.some((it) => it.pairId != null)) {
+    if (batchItems.some(isCableEnd)) {
       // Interpret range numbers as cable row numbers (1..N cables) and include BOTH [A] and [B⇄] ends!
       const maxCable = Math.max(...batchItems.map((it) => (it.pairId ?? 0) + 1));
       const cableSet = parseSelectionRanges(raw, maxCable);
       picked = new Set();
       batchItems.forEach((it, idx) => {
-        if (it.pairId != null && cableSet.has(it.pairId)) picked.add(idx);
+        if (isCableEnd(it) && cableSet.has(it.pairId)) picked.add(idx);
       });
     } else {
       picked = parseSelectionRanges(raw, batchItems.length);
@@ -1628,6 +1651,7 @@ function bindEvents() {
     renderAll();
   });
 
+  bindInput("singleReverseOtherEnd", "change", (el) => (state.batch.singleReverseOtherEnd = el.checked));
   bindInput("seq1Type", "change", (el) => (state.batch.seq1.type = el.value));
   bindInput("seq1Start", "input", (el) => (state.batch.seq1.start = el.value));
   bindInput("seq1Count", "input", (el) => (state.batch.seq1.count = Number(el.value) || 1));

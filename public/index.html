@@ -576,6 +576,14 @@
             <button type="button" class="seg-btn" data-batch="csv">Excel / CSV</button>
           </div>
 
+          <div id="batchSinglePanel" class="batch-subpanel" hidden>
+            <label class="check">
+              <input type="checkbox" id="singleReverseOtherEnd" aria-describedby="singlePairHint" />
+              Print A/B cable ends
+            </label>
+            <p class="hint-text" id="singlePairHint" aria-live="polite" hidden></p>
+          </div>
+
           <!-- Sequence Controls -->
           <div id="batchSequencePanel" class="batch-subpanel" hidden>
             <p class="hint-text">Use <code>{seq}</code> (and optional <code>{seq2}</code>) in your label text.</p>

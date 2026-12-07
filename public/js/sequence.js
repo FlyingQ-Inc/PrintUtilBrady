@@ -292,6 +292,10 @@ export function interpolateTemplate(template, context = {}) {
 /**
  * Expands the current batch configuration and also reports truncation / empty-CSV status.
  */
+export function supportsCableEndReversal(mode) {
+  return mode === "text" || mode === "wire-wrap" || mode === "flag";
+}
+
 export function expandBatchResult(state) {
   const mode = state.mode || "text";
   const batchMode = state.batch?.mode || "single";
@@ -434,11 +438,34 @@ export function expandBatchResult(state) {
   };
 
   if (batchMode === "single") {
+    const context = { seq: "01", seq2: "A", index: 1 };
+    const item = makeItemFromContext(context, 0);
+    const items = [item];
+    let singlePairError = "";
+    if (batch.singleReverseOtherEnd && supportsCableEndReversal(mode)) {
+      if (mode === "flag") {
+        if (state.flag?.mirror) {
+          singlePairError = "Turn off Mirror to enter both cable ends.";
+        } else if (!item.primaryText.trim() || !item.secondaryText.trim()) {
+          singlePairError = "Enter a cable end on each flag face.";
+        }
+      } else {
+        const [first = "", second = ""] = item.primaryText.split("\n");
+        if (!first.trim() || !second.trim()) {
+          singlePairError = "Enter the two cable ends on the first two lines.";
+        }
+      }
+      if (!singlePairError) {
+        items[0] = makeItemFromContext(context, 0, { endTag: "A", pairId: 0 });
+        items.push(makeItemFromContext(context, 1, { reversed: true, endTag: "B⇄", pairId: 0 }));
+      }
+    }
     return {
-      items: [makeItemFromContext({ seq: "01", seq2: "A", index: 1 }, 0)],
+      items,
       truncated: false,
-      totalRequested: 1,
+      totalRequested: singlePairError ? 0 : items.length,
       emptyCsv: false,
+      singlePairError,
     };
   }
 
@@ -531,9 +558,7 @@ export function expandBatchResult(state) {
       };
     }
 
-    const supportsReverseEnds =
-      mode === "text" || mode === "wire-wrap" || mode === "flag";
-    const emitReversed = reverseOtherEnd && supportsReverseEnds;
+    const emitReversed = reverseOtherEnd && supportsCableEndReversal(mode);
     const totalRequested = emitReversed ? parsed.rows.length * 2 : parsed.rows.length;
 
     const contexts = parsed.rows.map((row, i) => ({
