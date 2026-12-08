@@ -714,7 +714,7 @@
             <span class="meta-pill" id="pxReadout">406 × 152 px @ 203 dpi</span>
           </div>
           <div class="stage-controls">
-            <div class="fit-group" id="contentFitControls" title="Scale lines dynamically based on each label's content">
+            <div class="fit-group" id="contentFitControls" title="Scale lines and character width dynamically to preserve readability and save tape">
               <select id="layoutFitSelect" class="select-compact" aria-label="Content fit mode">
                 <option value="scale-each">Balanced No-Wrap</option>
                 <option value="smart-fill">Wrap Long Lines</option>
@@ -726,7 +726,15 @@
                 <option value="equal">Equal 50/50</option>
                 <option value="bottom-heavy">Line 2 Larger</option>
               </select>
-              <label class="check check-compact" id="overrideThisLabelWrap" hidden title="Apply fit/balance only to the currently previewed label">
+              <div class="width-scale-group" id="widthScaleGroup" role="group" aria-label="Text width scale" title="Horizontal character width scale (50% to 150%) - keeps full vertical height while condensing or expanding text">
+                <span class="width-scale-label">Width</span>
+                <button type="button" class="width-scale-btn" data-width-scale="0.5" aria-pressed="false">50%</button>
+                <button type="button" class="width-scale-btn" data-width-scale="0.75" aria-pressed="false">75%</button>
+                <button type="button" class="width-scale-btn active" data-width-scale="1" aria-pressed="true">100%</button>
+                <button type="button" class="width-scale-btn" data-width-scale="1.25" aria-pressed="false">125%</button>
+                <button type="button" class="width-scale-btn" data-width-scale="1.5" aria-pressed="false">150%</button>
+              </div>
+              <label class="check check-compact" id="overrideThisLabelWrap" hidden title="Apply fit, balance, and width scale only to the currently previewed label">
                 <input type="checkbox" id="overrideThisLabelToggle" /> This label only
               </label>
             </div>

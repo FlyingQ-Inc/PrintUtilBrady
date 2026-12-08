@@ -23,6 +23,7 @@ import {
 } from "./sequence.js";
 import {
   BARCODE_SYMBOLOGIES,
+  normalizeWidthScale,
   renderLabelToCanvas,
   renderItemToPrintImage,
   setRendererLogoImage,
@@ -76,6 +77,7 @@ function createDefaultState() {
     thermalPreview: false,
     layoutFit: "scale-each",
     lineBalance: "auto",
+    widthScale: 1.0,
     itemOverrides: {},
     media: {
       logoDataUrl: "",
@@ -243,7 +245,7 @@ function createDefaultState() {
         "M21-750-427": { xOffset: -0.12, yOffset: 0, userSet: false },
         "M21-1000-427": { xOffset: -0.58, yOffset: 0, userSet: false },
         "M21-1250-427": { xOffset: -0.81, yOffset: 0, userSet: false },
-        "M21-1500-427": { xOffset: -0.81, yOffset: 0, userSet: false },
+        "M21-1500-427": { xOffset: -0.85, yOffset: 0, userSet: false },
       },
     },
   };
@@ -312,9 +314,22 @@ function normalizeState(saved) {
     lineBalance: ["auto", "top-heavy", "equal", "bottom-heavy"].includes(s.lineBalance)
       ? s.lineBalance
       : defaults.lineBalance,
+    widthScale: normalizeWidthScale(s.widthScale),
     itemOverrides:
       s.itemOverrides && typeof s.itemOverrides === "object" && !Array.isArray(s.itemOverrides)
-        ? deepClone(s.itemOverrides)
+        ? Object.fromEntries(
+            Object.entries(deepClone(s.itemOverrides)).map(([k, v]) => [
+              k,
+              v && typeof v === "object"
+                ? {
+                    ...v,
+                    ...(v.widthScale !== undefined
+                      ? { widthScale: normalizeWidthScale(v.widthScale) }
+                      : {}),
+                  }
+                : v,
+            ])
+          )
         : {},
     media: { ...defaults.media, ...(s.media && typeof s.media === "object" ? s.media : {}) },
     text: { ...defaults.text, ...(s.text && typeof s.text === "object" ? s.text : {}) },
@@ -1682,8 +1697,9 @@ function syncFitToolbarForActiveItem() {
     state.mode === "sleeve" ||
     state.mode === "pipe-marker" ||
     state.mode === "safety";
-  $("contentFitControls").hidden = !isTextLike;
-  if (!isTextLike) return;
+  $("contentFitControls").hidden = false;
+  $("layoutFitSelect").hidden = !isTextLike;
+  $("lineBalanceSelect").hidden = !isTextLike;
 
   const isMulti = batchItems.length > 1;
   $("overrideThisLabelWrap").hidden = !isMulti;
@@ -1692,6 +1708,12 @@ function syncFitToolbarForActiveItem() {
   $("overrideThisLabelToggle").checked = Boolean(activeOvr);
   $("layoutFitSelect").value = activeOvr?.layoutFit || state.layoutFit || "scale-each";
   $("lineBalanceSelect").value = activeOvr?.lineBalance || state.lineBalance || "auto";
+  const activeScale = normalizeWidthScale(activeOvr?.widthScale ?? state.widthScale ?? 1.0);
+  document.querySelectorAll("#widthScaleGroup .width-scale-btn").forEach((btn) => {
+    const isActive = Math.abs(Number(btn.dataset.widthScale) - activeScale) < 0.01;
+    btn.classList.toggle("active", isActive);
+    btn.setAttribute("aria-pressed", isActive ? "true" : "false");
+  });
 }
 
 function renderFilmstrip() {
@@ -1877,7 +1899,11 @@ function renderAll() {
   const printW = Math.round(metrics.widthIn * metrics.dpi);
   const printH = Math.round(metrics.heightIn * metrics.dpi);
   const ptTag = metrics.minFontPt != null ? ` · min ${metrics.minFontPt}pt` : "";
-  $("pxReadout").textContent = `${printW} × ${printH} px @ ${metrics.dpi} dpi${ptTag}`;
+  const wScaleTag =
+    metrics.widthScale && Math.abs(metrics.widthScale - 1) >= 0.01
+      ? ` · ${Math.round(metrics.widthScale * 100)}% W`
+      : "";
+  $("pxReadout").textContent = `${printW} × ${printH} px @ ${metrics.dpi} dpi${ptTag}${wScaleTag}`;
   const selStatus =
     batchItems.length > 1 && !isItemSelected(activeBatchIndex)
       ? " [EXCLUDED FROM PRINT]"
@@ -2244,7 +2270,7 @@ async function handlePrint(overrideOpts = {}) {
     }
 
     const effectivePrintOpts = { ...snapshotState.print };
-    if (!effectivePrintOpts.userSetOffset && Number(effectivePrintOpts.xOffset) === 0) {
+    if (!effectivePrintOpts.userSetOffset) {
       const autoOff = Number(physicalSupply?.defaultXOffset || snapshotSupply.defaultXOffset || 0);
       if (autoOff !== 0) {
         effectivePrintOpts.xOffset = autoOff;
@@ -2873,7 +2899,7 @@ function bindEvents() {
     renderCanvasOnly();
   });
 
-  // Per-content layout fit & per-label override controls
+  // Per-content layout fit, width scale, & per-label override controls
   const updateFitSetting = (field, value) => {
     const isPerLabel = batchItems.length > 1 && $("overrideThisLabelToggle").checked;
     if (isPerLabel) {
@@ -2882,6 +2908,7 @@ function bindEvents() {
       state.itemOverrides[key] = {
         layoutFit: state.itemOverrides[key]?.layoutFit || state.layoutFit || "scale-each",
         lineBalance: state.itemOverrides[key]?.lineBalance || state.lineBalance || "auto",
+        widthScale: normalizeWidthScale(state.itemOverrides[key]?.widthScale ?? state.widthScale ?? 1.0),
         [field]: value,
       };
     } else {
@@ -2892,13 +2919,20 @@ function bindEvents() {
   };
   $("layoutFitSelect").addEventListener("change", (e) => updateFitSetting("layoutFit", e.target.value));
   $("lineBalanceSelect").addEventListener("change", (e) => updateFitSetting("lineBalance", e.target.value));
+  document.querySelectorAll("#widthScaleGroup .width-scale-btn").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      updateFitSetting("widthScale", normalizeWidthScale(btn.dataset.widthScale));
+    });
+  });
   $("overrideThisLabelToggle").addEventListener("change", (e) => {
     state.itemOverrides = state.itemOverrides || {};
     const key = String(activeBatchIndex);
     if (e.target.checked) {
+      const activeScaleBtn = document.querySelector("#widthScaleGroup .width-scale-btn.active");
       state.itemOverrides[key] = {
         layoutFit: $("layoutFitSelect").value,
         lineBalance: $("lineBalanceSelect").value,
+        widthScale: normalizeWidthScale(activeScaleBtn?.dataset.widthScale ?? state.widthScale ?? 1.0),
       };
     } else {
       delete state.itemOverrides[key];

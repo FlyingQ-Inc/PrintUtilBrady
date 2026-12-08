@@ -194,7 +194,7 @@ test("cartridge swap mismatch detection and compatibility evaluation catch type/
   const bandB = { ...prev, printableHeightIn: 0.375 };
   assert.equal(suppliesDifferMaterially(bandA, bandB), true);
 
-  // Live M21-1500-427 with OffsetX=8100 must match its preset without looping Adapt AND auto-set X = -0.81"
+  // Live M21-1500-427 with OffsetX=8100 must match its preset without looping Adapt AND apply calibrated X = -0.85"
   const live1500 = resolveLiveCartridge(
     {
       connected: true,
@@ -209,6 +209,21 @@ test("cartridge swap mismatch detection and compatibility evaluation catch type/
   );
   const preset1500 = resolvePresetSupply("M21-1500-427", 2.0);
   assert.equal(suppliesDifferMaterially(preset1500, live1500), false);
-  assert.equal(live1500.defaultXOffset, -0.81);
-  assert.equal(preset1500.defaultXOffset, -0.81);
+  assert.equal(live1500.defaultXOffset, -0.85);
+  assert.equal(preset1500.defaultXOffset, -0.85);
+
+  // Unknown continuous self-lam SKU still auto-neutralizes SDK OffsetX
+  const customSelfLam = resolveLiveCartridge(
+    {
+      connected: true,
+      supplyName: "M21-9999-427",
+      supplyWidth: 1.25,
+      supplyHeight: 0.5,
+      zoneDimensions: [{ Width: "4300", Height: "5000", OffsetX: "7600", OffsetY: "0" }],
+      mediaIsDieCut: false,
+      dotsPerInch: 203,
+    },
+    2.0
+  );
+  assert.equal(customSelfLam.defaultXOffset, -0.76);
 });

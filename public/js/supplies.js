@@ -227,7 +227,7 @@ export const M21_SUPPLY_PRESETS = [
     isSelfLam: true,
     isPermaSleeve: false,
     printZoneRatio: 0.5 / 1.5,
-    defaultXOffset: -0.81, // Neutralizes SDK OffsetX=8100 (0.81") so artwork stays inside 0.63" canvas
+    defaultXOffset: -0.85, // Neutralizes SDK OffsetX=8100 (0.81") + 0.04" up-nudge verified on M211
     bgColor: "#ffffff",
     fgColor: "#000000",
     defaultLengthIn: 1.5,
@@ -632,15 +632,19 @@ export function resolveLiveCartridge(livePrinter, requestedLengthIn) {
   const zoneOffsetXIn = parseZoneOffsetXIn(livePrinter.zoneDimensions);
   // Brady Web SDK v3.3.4 adds zone.OffsetX onto the 0.63"-tall M211 printhead canvas without subtracting
   // the clear tail width, pushing wide self-lam labels (e.g. M21-1500-427 OffsetX=0.81") completely off-canvas!
-  // Counteract zone.OffsetX automatically on continuous M211 self-lam rolls unless preset specifies otherwise.
+  // Prefer hardware-calibrated preset offset when defined, otherwise neutralize SDK zone.OffsetX automatically.
   const sdkAutoXOffset =
     isSelfLam && !isDieCut && zoneOffsetXIn > 0
       ? Number((-zoneOffsetXIn).toFixed(2))
       : 0;
   const defaultXOffset =
-    sdkAutoXOffset !== 0
-      ? sdkAutoXOffset
-      : matchedPreset?.defaultXOffset || (/750-427/i.test(name) ? -0.12 : 0);
+    typeof matchedPreset?.defaultXOffset === "number" && matchedPreset.defaultXOffset !== 0
+      ? matchedPreset.defaultXOffset
+      : sdkAutoXOffset !== 0
+        ? sdkAutoXOffset
+        : /750-427/i.test(name)
+          ? -0.12
+          : 0;
 
   return {
     source: "printer",

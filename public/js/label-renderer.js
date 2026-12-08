@@ -2,6 +2,14 @@
 import { mmToIn, inToMm, DEFAULT_M211_DPI } from "./supplies.js";
 import { drawSymbolToCanvas } from "./symbols.js";
 
+export const WIDTH_SCALE_OPTIONS = [0.5, 0.75, 1.0, 1.25, 1.5];
+
+export function normalizeWidthScale(value) {
+  const n = Number(value);
+  if (!Number.isFinite(n) || n <= 0) return 1.0;
+  return Math.max(0.5, Math.min(1.5, Number(n.toFixed(2))));
+}
+
 export const BARCODE_SYMBOLOGIES = [
   { id: "code128", label: "Code 128 (Auto)", is2D: false },
   { id: "code39", label: "Code 39", is2D: false },
@@ -142,10 +150,11 @@ function fontCss({ family = "sans", sizePx = 24, bold = true, italic = false }) 
   return `${style}${weight} ${Math.max(6, Math.round(sizePx))}px ${stack}`;
 }
 
-function measureLines(ctx, lines, fontSpec, lineHeightMult = 1.16) {
+function measureLines(ctx, lines, fontSpec, lineHeightMult = 1.16, widthScale = 1.0) {
+  const sx = normalizeWidthScale(widthScale);
   ctx.font = fontCss(fontSpec);
   const maxWidth = lines.reduce(
-    (max, line) => Math.max(max, ctx.measureText(line || " ").width),
+    (max, line) => Math.max(max, ctx.measureText(line || " ").width * sx),
     0
   );
   const lineH = fontSpec.sizePx * lineHeightMult;
@@ -153,14 +162,14 @@ function measureLines(ctx, lines, fontSpec, lineHeightMult = 1.16) {
   return { maxWidth, lineH, totalHeight };
 }
 
-function fitFontSize(ctx, lines, boxW, boxH, fontSpec, minPx = 9, maxPx = 180) {
+function fitFontSize(ctx, lines, boxW, boxH, fontSpec, minPx = 9, maxPx = 180, widthScale = 1.0) {
   if (boxW <= 4 || boxH <= 4) return minPx;
   let lo = minPx;
   let hi = Math.min(maxPx, Math.floor(boxH * 1.1));
   let best = minPx;
   while (lo <= hi) {
     const mid = Math.floor((lo + hi) / 2);
-    const m = measureLines(ctx, lines, { ...fontSpec, sizePx: mid });
+    const m = measureLines(ctx, lines, { ...fontSpec, sizePx: mid }, 1.16, widthScale);
     if (m.maxWidth <= boxW && m.totalHeight <= boxH) {
       best = mid;
       lo = mid + 1;
@@ -220,14 +229,14 @@ function wrapTextBalanced(text, maxLines) {
   return lines;
 }
 
-function solveBlockFit(ctx, text, boxW, boxH, fontSpec, minPx, maxPx, allowWrap) {
+function solveBlockFit(ctx, text, boxW, boxH, fontSpec, minPx, maxPx, allowWrap, widthScale = 1.0) {
   const maxWrap = allowWrap ? (String(text || "").trim().length > 16 ? 3 : 2) : 1;
   let best = null;
 
   for (let k = 1; k <= maxWrap; k++) {
     const wrapped = wrapTextBalanced(text, k);
     if (k > 1 && wrapped.length < k) continue;
-    const sizePx = fitFontSize(ctx, wrapped, boxW, boxH, fontSpec, minPx, maxPx);
+    const sizePx = fitFontSize(ctx, wrapped, boxW, boxH, fontSpec, minPx, maxPx, widthScale);
     const lineH = sizePx * 1.12;
     const usedH = wrapped.length * lineH;
     // Prefer larger font; on near-ties prefer fewer wrapped lines for cleanliness.
@@ -330,10 +339,11 @@ function drawSelfLamTailGuide(ctx, band, widthPx, scale) {
  * Computes exact physical width in inches needed to render single-line text at a crisp,
  * readable target height on the current printable band without shrinking or wrapping line 2.
  */
-function measureAutoLengthIn(lines, supply, cfg, state) {
+function measureAutoLengthIn(lines, supply, cfg, state, item = null) {
   const cleanLines = (Array.isArray(lines) ? lines : [""]).filter((l) => String(l).trim().length > 0);
   const activeLines = cleanLines.length > 0 ? cleanLines : [""];
   const dpi = supply.dpi || DEFAULT_M211_DPI;
+  const widthScale = normalizeWidthScale(item?.override?.widthScale ?? state?.widthScale ?? 1.0);
   const zoneMode = state?.selfLamZone || "auto";
   const effectiveHeightIn =
     zoneMode === "full"
@@ -370,6 +380,7 @@ function measureAutoLengthIn(lines, supply, cfg, state) {
     const maxChars = Math.max(1, ...activeLines.map((l) => l.length));
     maxTextW = maxChars * targetMinFontPx * 0.6;
   }
+  maxTextW *= widthScale;
 
   // Tight 0.06" total side margin (0.03" per side) to avoid wasting blank tape on continuous rolls.
   const padIn = 0.06 + (cfg?.border && cfg.border !== "none" ? 0.08 : 0);
@@ -391,7 +402,9 @@ function drawMultilineText(ctx, lines, box, options = {}) {
     lineHeightMult = 1.14,
     layoutFit = "scale-each", // "scale-each" (no-wrap balanced default) | "smart-fill" | "uniform"
     lineBalance = "auto", // "auto" | "top-heavy" | "equal" | "bottom-heavy"
+    widthScale: rawWidthScale = 1.0,
   } = options;
+  const widthScale = normalizeWidthScale(rawWidthScale);
 
   const rawLines =
     Array.isArray(lines) && lines.length > 0 ? lines : [""];
@@ -420,7 +433,7 @@ function drawMultilineText(ctx, lines, box, options = {}) {
     let blocks = [];
 
     if (n === 1) {
-      const b = solveBlockFit(ctx, activeLines[0], box.w, availH, fontSpec, minPx, maxPx, allowWrap);
+      const b = solveBlockFit(ctx, activeLines[0], box.w, availH, fontSpec, minPx, maxPx, allowWrap, widthScale);
       blocks = [{ ...b, allocH: availH }];
     } else if (n === 2) {
       const candidateRatios =
@@ -440,8 +453,8 @@ function drawMultilineText(ctx, lines, box, options = {}) {
       for (const r of candidateRatios) {
         const h1 = Math.max(8, availH * r);
         const h2 = Math.max(8, availH * (1 - r));
-        let b1 = solveBlockFit(ctx, activeLines[0], box.w, h1, fontSpec, minPx, maxPx, allowWrap);
-        let b2 = solveBlockFit(ctx, activeLines[1], box.w, h2, fontSpec, minPx, maxPx, allowWrap);
+        let b1 = solveBlockFit(ctx, activeLines[0], box.w, h1, fontSpec, minPx, maxPx, allowWrap, widthScale);
+        let b2 = solveBlockFit(ctx, activeLines[1], box.w, h2, fontSpec, minPx, maxPx, allowWrap, widthScale);
 
         // Enforce tasteful max ratio between the shorter and longer line
         const smaller = Math.min(b1.sizePx, b2.sizePx);
@@ -472,7 +485,7 @@ function drawMultilineText(ctx, lines, box, options = {}) {
       const totalW = weights.reduce((a, b) => a + b, 0);
       blocks = activeLines.map((line, i) => {
         const h = Math.max(8, (availH * weights[i]) / totalW);
-        const b = solveBlockFit(ctx, line, box.w, h, fontSpec, minPx, maxPx, allowWrap);
+        const b = solveBlockFit(ctx, line, box.w, h, fontSpec, minPx, maxPx, allowWrap, widthScale);
         return { ...b, allocH: h };
       });
       const minFont = Math.min(...blocks.map((b) => b.sizePx));
@@ -504,13 +517,17 @@ function drawMultilineText(ctx, lines, box, options = {}) {
     ctx.fillStyle = color;
     ctx.textBaseline = "middle";
     ctx.textAlign = align;
+    ctx.translate(drawX, 0);
+    if (widthScale !== 1) {
+      ctx.scale(widthScale, 1);
+    }
 
     let clipped = false;
     for (const block of blocks) {
       ctx.font = fontCss({ ...fontSpec, sizePx: block.sizePx });
       block.wrapped.forEach((subLine, idx) => {
-        if (ctx.measureText(subLine || "").width > box.w + 2) clipped = true;
-        ctx.fillText(subLine, drawX, cursorY + idx * block.lineH + block.lineH / 2);
+        if (ctx.measureText(subLine || "").width * widthScale > box.w + 2) clipped = true;
+        ctx.fillText(subLine, 0, cursorY + idx * block.lineH + block.lineH / 2);
       });
       cursorY += block.usedH + gapPx;
     }
@@ -522,14 +539,14 @@ function drawMultilineText(ctx, lines, box, options = {}) {
   const cleanLines = rawLines;
   const requestedPx = Math.round((Number(fontPt) || 14) * (dpi / 72));
   const sizePx = autoFit
-    ? fitFontSize(ctx, cleanLines, box.w, box.h, fontSpec, minPx, maxPx)
+    ? fitFontSize(ctx, cleanLines, box.w, box.h, fontSpec, minPx, maxPx, widthScale)
     : Math.max(minPx, Math.min(Math.round(200 * scale), requestedPx));
 
   // Check if any rendered line still overflows box.w at its final size so callers can warn instead of silently clipping.
   let clipped = false;
   ctx.font = fontCss({ ...fontSpec, sizePx });
   for (const line of cleanLines) {
-    if (ctx.measureText(line || "").width > box.w + 2) clipped = true;
+    if (ctx.measureText(line || "").width * widthScale > box.w + 2) clipped = true;
   }
 
   ctx.save();
@@ -554,8 +571,12 @@ function drawMultilineText(ctx, lines, box, options = {}) {
   else if (align === "right") drawX = box.x + box.w;
   else drawX = box.x + box.w / 2;
 
+  ctx.translate(drawX, 0);
+  if (widthScale !== 1) {
+    ctx.scale(widthScale, 1);
+  }
   cleanLines.forEach((line, i) => {
-    ctx.fillText(line, drawX, startY + i * lineH);
+    ctx.fillText(line, 0, startY + i * lineH);
   });
 
   ctx.restore();
@@ -764,7 +785,7 @@ export function computeLabelDimensionsIn(state, supply, item) {
   // General Text mode
   if (state.text?.autoLength) {
     const lines = String(item?.primaryText ?? state.text?.content ?? "").split("\n");
-    const estWidthIn = measureAutoLengthIn(lines, supply, state.text, state);
+    const estWidthIn = measureAutoLengthIn(lines, supply, state.text, state, item);
     return {
       widthIn: estWidthIn,
       heightIn: tapeH,
@@ -824,6 +845,7 @@ export function renderLabelToCanvas(canvas, state, supply, item, options = {}) {
   const itemOverride = item?.override || {};
   const layoutFit = itemOverride.layoutFit || state.layoutFit || "scale-each";
   const lineBalance = itemOverride.lineBalance || state.lineBalance || "auto";
+  const widthScale = normalizeWidthScale(itemOverride.widthScale ?? state.widthScale ?? 1.0);
   const effDpi = dpi * scale;
   const padX = Math.max(3, Math.round(effDpi * 0.03));
   const padY =
@@ -930,6 +952,7 @@ export function renderLabelToCanvas(canvas, state, supply, item, options = {}) {
             color: textColor,
             layoutFit,
             lineBalance,
+            widthScale,
           }
         )
       );
@@ -949,6 +972,7 @@ export function renderLabelToCanvas(canvas, state, supply, item, options = {}) {
           color: textColor,
           layoutFit,
           lineBalance,
+          widthScale,
         })
       );
     }
@@ -998,6 +1022,7 @@ export function renderLabelToCanvas(canvas, state, supply, item, options = {}) {
               color: fg,
               layoutFit,
               lineBalance,
+              widthScale,
             }
           )
         );
@@ -1028,6 +1053,7 @@ export function renderLabelToCanvas(canvas, state, supply, item, options = {}) {
               color: fg,
               layoutFit,
               lineBalance,
+              widthScale,
             }
           )
         );
@@ -1121,6 +1147,7 @@ export function renderLabelToCanvas(canvas, state, supply, item, options = {}) {
       color: fg,
       layoutFit,
       lineBalance,
+      widthScale,
     };
 
     drawMultilineText(ctx, faceAText, leftBox, textOpts);
@@ -1209,6 +1236,7 @@ export function renderLabelToCanvas(canvas, state, supply, item, options = {}) {
             dpi: effDpi,
             scale,
             color: fg,
+            widthScale,
           }
         );
         drawMultilineText(
@@ -1228,6 +1256,7 @@ export function renderLabelToCanvas(canvas, state, supply, item, options = {}) {
             dpi: effDpi,
             scale,
             color: fg,
+            widthScale,
           }
         );
       } else {
@@ -1248,6 +1277,7 @@ export function renderLabelToCanvas(canvas, state, supply, item, options = {}) {
             dpi: effDpi,
             scale,
             color: fg,
+            widthScale,
           }
         );
       }
@@ -1313,6 +1343,7 @@ export function renderLabelToCanvas(canvas, state, supply, item, options = {}) {
             dpi: effDpi,
             scale,
             color: fg,
+            widthScale,
           }
         );
         ctx.restore();
@@ -1334,6 +1365,7 @@ export function renderLabelToCanvas(canvas, state, supply, item, options = {}) {
             dpi: effDpi,
             scale,
             color: fg,
+            widthScale,
           }
         );
       }
@@ -1428,6 +1460,7 @@ export function renderLabelToCanvas(canvas, state, supply, item, options = {}) {
           color: fg,
           layoutFit,
           lineBalance,
+          widthScale,
         })
       );
     }
@@ -1470,7 +1503,7 @@ export function renderLabelToCanvas(canvas, state, supply, item, options = {}) {
             w: innerH,
             h: Math.max(6, pitchPx - cellPad * 2),
           },
-          { family: cfg.fontFamily || "sans", bold: true, align: "center", autoFit: true, dpi: effDpi, scale, color: fg }
+          { family: cfg.fontFamily || "sans", bold: true, align: "center", autoFit: true, dpi: effDpi, scale, color: fg, widthScale }
         );
         ctx.restore();
       } else if (hasDesc) {
@@ -1478,20 +1511,20 @@ export function renderLabelToCanvas(canvas, state, supply, item, options = {}) {
           ctx,
           [cell.top],
           { x: cellX + cellPad, y: padY, w: Math.max(6, pitchPx - cellPad * 2), h: innerH * 0.44 },
-          { family: "mono", bold: true, align: "center", autoFit: true, dpi: effDpi, scale, color: fg }
+          { family: "mono", bold: true, align: "center", autoFit: true, dpi: effDpi, scale, color: fg, widthScale }
         );
         drawMultilineText(
           ctx,
           [cell.bottom],
           { x: cellX + cellPad, y: padY + innerH * 0.48, w: Math.max(6, pitchPx - cellPad * 2), h: innerH * 0.5 },
-          { family: cfg.fontFamily || "sans", bold: false, align: "center", autoFit: true, dpi: effDpi, scale, color: fg }
+          { family: cfg.fontFamily || "sans", bold: false, align: "center", autoFit: true, dpi: effDpi, scale, color: fg, widthScale }
         );
       } else {
         drawMultilineText(
           ctx,
           String(cell.top || "").split("\n"),
           { x: cellX + cellPad, y: padY, w: Math.max(6, pitchPx - cellPad * 2), h: innerH },
-          { family: cfg.fontFamily || "sans", bold: true, align: "center", autoFit: true, dpi: effDpi, scale, color: fg }
+          { family: cfg.fontFamily || "sans", bold: true, align: "center", autoFit: true, dpi: effDpi, scale, color: fg, widthScale }
         );
       }
     }
@@ -1542,6 +1575,7 @@ export function renderLabelToCanvas(canvas, state, supply, item, options = {}) {
             color: fg,
             layoutFit,
             lineBalance,
+            widthScale,
           }
         )
       );
@@ -1601,6 +1635,7 @@ export function renderLabelToCanvas(canvas, state, supply, item, options = {}) {
           color: ink,
           layoutFit,
           lineBalance,
+          widthScale,
         }
       )
     );
@@ -1630,7 +1665,7 @@ export function renderLabelToCanvas(canvas, state, supply, item, options = {}) {
       ctx,
       [header.toUpperCase()],
       { x: ix + padX, y: iy + 1, w: Math.max(8, iw - padX * 2), h: Math.max(8, headerH - 2) },
-      { family: "sans", bold: true, align: "center", autoFit: true, dpi: effDpi, scale, color: bg }
+      { family: "sans", bold: true, align: "center", autoFit: true, dpi: effDpi, scale, color: bg, widthScale }
     );
 
     const bodyY = iy + headerH + Math.max(2, Math.round(scale * 2));
@@ -1660,6 +1695,7 @@ export function renderLabelToCanvas(canvas, state, supply, item, options = {}) {
           color: fg,
           layoutFit,
           lineBalance,
+          widthScale,
         }
       )
     );
@@ -1715,9 +1751,9 @@ export function renderLabelToCanvas(canvas, state, supply, item, options = {}) {
   const minFontPt =
     smallestFontPx != null ? Number(((smallestFontPx / scale) * (72 / dpi)).toFixed(1)) : null;
   const readabilityWarning = textClipped
-    ? `Text overflows the ${dims.widthIn.toFixed(2)}" label width and would clip — shorten text, choose Condensed font, or enable Wrap Long Lines.`
+    ? `Text overflows the ${dims.widthIn.toFixed(2)}" label width and would clip - shorten text, scale Width to 75% or 50%, or enable Wrap Long Lines.`
     : minFontPt != null && minFontPt < 8 && !state.text?.autoLength && !supply.isDieCut
-      ? `Smallest text is ${minFontPt} pt at ${dims.widthIn.toFixed(2)}" fixed length — enable Auto Length or widen label for readable print.`
+      ? `Smallest text is ${minFontPt} pt at ${dims.widthIn.toFixed(2)}" fixed length - try 75%/50% Width, Auto Length, or a wider label.`
       : "";
 
   const finalWidthIn = forPrint ? finalWidthPx / dpi : dims.widthIn;
@@ -1732,6 +1768,7 @@ export function renderLabelToCanvas(canvas, state, supply, item, options = {}) {
     widthMm: inToMm(finalWidthIn),
     heightMm: inToMm(dims.heightIn),
     dpi,
+    widthScale,
     minFontPt,
     clipped: textClipped,
     readabilityWarning,
