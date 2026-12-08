@@ -1,9 +1,10 @@
-// Runtime adapter allowing Brady M211 Labels to run identically against either:
-// 1. Local Node backend (http://127.0.0.1:41211 with Omarchy theme sync & local files)
+// Runtime adapter allowing PrintUtilBrady to run identically against either:
+// 1. Local Node backend (http://127.0.0.1:41211 with optional Omarchy theme sync & local files)
 // 2. Pure static HTTPS hosting (e.g. GitHub Pages on flyingqforge.com) using
-//    browser localStorage for templates and client-side read-excel-file for .xlsx.
+//    browser localStorage for templates and client-side read-excel-file / bwip-js.
 
-const LOCAL_TEMPLATES_KEY = "m211_labels_templates_v1";
+const LOCAL_TEMPLATES_KEY = "printutilbrady_templates_v1";
+const LEGACY_LOCAL_TEMPLATES_KEY = "m211_labels_templates_v1";
 const MAX_LOCAL_TEMPLATES = 100;
 const MAX_XLSX_BYTES = 15 * 1024 * 1024;
 const MAX_SHEETS = 20;
@@ -12,13 +13,16 @@ const MAX_COLS = 64;
 const MAX_CSV_CHARS = 2 * 1024 * 1024;
 
 let xlsxLoaderPromise = null;
+let bwipLoaderPromise = null;
 
 export function isStaticHost(env = {}) {
   const doc = env.document ?? (typeof document !== "undefined" ? document : null);
   const loc = env.location ?? (typeof window !== "undefined" ? window.location : null);
 
   if (doc) {
-    const meta = doc.querySelector?.('meta[name="m211-runtime"]');
+    const meta = doc.querySelector?.(
+      'meta[name="printutilbrady-runtime"], meta[name="m211-runtime"]'
+    );
     const content = meta?.getAttribute?.("content")?.trim().toLowerCase();
     if (content === "static") return true;
     if (content === "local") return false;
@@ -47,9 +51,22 @@ export function readLocalTemplates(storageOverride) {
   if (!storage) return [];
   try {
     const raw = storage.getItem(LOCAL_TEMPLATES_KEY);
-    if (!raw) return [];
-    const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? parsed : [];
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      return Array.isArray(parsed) ? parsed : [];
+    }
+    const legacy = storage.getItem(LEGACY_LOCAL_TEMPLATES_KEY);
+    if (!legacy) return [];
+    const parsedLegacy = JSON.parse(legacy);
+    if (Array.isArray(parsedLegacy)) {
+      try {
+        storage.setItem(LOCAL_TEMPLATES_KEY, JSON.stringify(parsedLegacy.slice(0, MAX_LOCAL_TEMPLATES)));
+      } catch {
+        // Ignore migration write errors.
+      }
+      return parsedLegacy;
+    }
+    return [];
   } catch {
     return [];
   }
@@ -245,6 +262,37 @@ function loadBrowserXlsxReader() {
     });
   }
   return xlsxLoaderPromise;
+}
+
+export function loadBrowserBwipJs() {
+  if (typeof window !== "undefined" && window.bwipjs && typeof window.bwipjs.toCanvas === "function") {
+    return Promise.resolve(window.bwipjs);
+  }
+  if (!bwipLoaderPromise) {
+    bwipLoaderPromise = new Promise((resolve, reject) => {
+      if (typeof document === "undefined") {
+        reject(new Error("Browser document is unavailable for barcode rendering."));
+        return;
+      }
+      const script = document.createElement("script");
+      script.src = "./vendor/bwip-js-min.js";
+      script.async = true;
+      script.onload = () => {
+        if (window.bwipjs && typeof window.bwipjs.toCanvas === "function") {
+          resolve(window.bwipjs);
+        } else {
+          bwipLoaderPromise = null;
+          reject(new Error("Barcode script loaded without bwipjs global."));
+        }
+      };
+      script.onerror = () => {
+        bwipLoaderPromise = null;
+        reject(new Error("Could not load barcode renderer (bwip-js)."));
+      };
+      document.head.appendChild(script);
+    });
+  }
+  return bwipLoaderPromise;
 }
 
 export async function parseBinarySpreadsheet(file, { staticMode = isStaticHost() } = {}) {

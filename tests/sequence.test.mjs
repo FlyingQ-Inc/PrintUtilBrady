@@ -280,3 +280,55 @@ test("adversarial sequence/CSV fixes: duplicate headers, line-2-only fallback, a
   });
   assert.deepEqual(nearMax, [String(Number.MAX_SAFE_INTEGER)]);
 });
+
+test("date/time tokens and Express Labels parity modes expand cleanly", () => {
+  const fixedNow = new Date(2026, 11, 7, 14, 5, 0);
+  assert.equal(
+    interpolateTemplate("{iso-date} {date} {time} {datetime}", { now: fixedNow }),
+    "2026-12-07 12/07/2026 14:05 2026-12-07 14:05"
+  );
+
+  const bcItems = expandBatchItems({
+    mode: "barcode",
+    barcode: { value: "ASSET-{seq}", labelText: "RACK-{seq}" },
+    batch: { mode: "sequence", seq1: { type: "numeric", start: "1", count: 2, step: 1, padWidth: 3 } },
+  });
+  assert.deepEqual(
+    bcItems.map((i) => [i.primaryText, i.secondaryText]),
+    [["ASSET-001", "RACK-001"], ["ASSET-002", "RACK-002"]]
+  );
+
+  const sleevePair = expandBatchResult({
+    mode: "sleeve",
+    sleeve: { text: "END-A\nEND-B" },
+    batch: { mode: "single", singleReverseOtherEnd: true },
+  });
+  assert.equal(sleevePair.items.length, 2);
+  assert.equal(sleevePair.items[1].primaryText, "END-B\nEND-A");
+
+  const breaker = expandBatchItems({
+    mode: "breaker-box",
+    breakerBox: { count: 3, prefix: "CKT ", startNumber: 1, step: 2, subLabelTemplate: "20A" },
+    batch: { mode: "single" },
+  });
+  assert.deepEqual(
+    breaker[0].cells.map((c) => `${c.top}/${c.bottom}`),
+    ["CKT 1/20A", "CKT 3/20A", "CKT 5/20A"]
+  );
+
+  const pipe = expandBatchItems({
+    mode: "pipe-marker",
+    pipeMarker: { text: "FIBER", subText: "MAIN" },
+    batch: { mode: "single" },
+  });
+  assert.equal(pipe[0].primaryText, "FIBER");
+  assert.equal(pipe[0].secondaryText, "MAIN");
+
+  const safety = expandBatchItems({
+    mode: "safety",
+    safety: { header: "DANGER", message: "-48 VDC" },
+    batch: { mode: "single" },
+  });
+  assert.equal(safety[0].secondaryText, "DANGER");
+  assert.equal(safety[0].primaryText, "-48 VDC");
+});

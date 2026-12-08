@@ -18,10 +18,13 @@ const SDK_DIST_DIR = path.join(
   "brady-web-sdk",
   "dist"
 );
+const BWIP_DIST_DIR = path.join(__dirname, "node_modules", "bwip-js", "dist");
+const XLSX_BUNDLE_DIR = path.join(__dirname, "node_modules", "read-excel-file", "bundle");
 
-const DEFAULT_PORT = Number(process.env.M211_PORT || 41211);
-const DEFAULT_HOST = process.env.M211_HOST || "127.0.0.1";
+const DEFAULT_PORT = Number(process.env.PRINTUTILBRADY_PORT || process.env.M211_PORT || 41211);
+const DEFAULT_HOST = process.env.PRINTUTILBRADY_HOST || process.env.M211_HOST || "127.0.0.1";
 const THEME_FILE =
+  process.env.PRINTUTILBRADY_THEME_FILE ||
   process.env.M211_THEME_FILE ||
   path.join(
     os.homedir(),
@@ -32,34 +35,42 @@ const THEME_FILE =
     "theme",
     "colors.toml"
   );
+const EXPLICIT_DATA_DIR = process.env.PRINTUTILBRADY_DATA_DIR || process.env.M211_DATA_DIR || "";
 const DATA_DIR =
-  process.env.M211_DATA_DIR ||
-  path.join(os.homedir(), ".local", "share", "m211-labels");
+  EXPLICIT_DATA_DIR ||
+  path.join(os.homedir(), ".local", "share", "PrintUtilBrady");
+const LEGACY_TEMPLATES_FILE = path.join(
+  os.homedir(),
+  ".local",
+  "share",
+  "m211-labels",
+  "templates.json"
+);
 const TEMPLATES_FILE = path.join(DATA_DIR, "templates.json");
 const TELEMETRY_FILE = path.join(
   os.homedir(),
   ".local",
   "state",
-  "m211-labels",
+  "PrintUtilBrady",
   "last-telemetry.json"
 );
 
 const DEFAULT_THEME = {
   mode: "dark",
-  accent: "#89b4fa",
-  background: "#1e1e2e",
-  dark_background: "#171723",
-  darker_background: "#0f0f17",
-  lighter_background: "#353543",
-  foreground: "#cdd6f4",
-  dark_foreground: "#9aa1b7",
-  muted: "#45475a",
-  red: "#f38ba8",
-  yellow: "#f9e2af",
-  green: "#a6e3a1",
-  cyan: "#94e2d5",
-  blue: "#89b4fa",
-  magenta: "#cba6f7",
+  accent: "#d48c46",
+  background: "#1a1714",
+  dark_background: "#14110e",
+  darker_background: "#0e0c0a",
+  lighter_background: "#2e2721",
+  foreground: "#ece3d4",
+  dark_foreground: "#b5a692",
+  muted: "#4a3f35",
+  red: "#c9594b",
+  yellow: "#d9a441",
+  green: "#7e9c73",
+  cyan: "#6f9e95",
+  blue: "#d48c46",
+  magenta: "#c4663f",
 };
 
 const MIME_TYPES = {
@@ -122,6 +133,31 @@ async function readTemplates(templatesFile = TEMPLATES_FILE) {
       new Error(`Template store is unreadable or corrupt (${err?.message || "parse error"}). Refusing to overwrite.`),
       { status: 500, code: "CORRUPT_TEMPLATES" }
     );
+  }
+}
+
+async function migrateLegacyTemplatesIfAbsent(templatesFile = TEMPLATES_FILE) {
+  if (EXPLICIT_DATA_DIR || templatesFile !== TEMPLATES_FILE || LEGACY_TEMPLATES_FILE === templatesFile) {
+    return;
+  }
+  try {
+    await fsp.access(templatesFile);
+    return; // Destination already exists; never overwrite.
+  } catch (err) {
+    if (err?.code !== "ENOENT") return;
+  }
+  try {
+    const legacyRaw = await fsp.readFile(LEGACY_TEMPLATES_FILE, "utf8");
+    const legacyParsed = JSON.parse(legacyRaw);
+    if (!Array.isArray(legacyParsed) || legacyParsed.length === 0) return;
+    await fsp.mkdir(path.dirname(templatesFile), { recursive: true });
+    // Exclusive create ('wx') guarantees we NEVER clobber a concurrent POST/DELETE.
+    await fsp.writeFile(templatesFile, JSON.stringify(legacyParsed, null, 2), {
+      encoding: "utf8",
+      flag: "wx",
+    });
+  } catch {
+    // Ignore EEXIST (concurrent write won) or missing/corrupt legacy store.
   }
 }
 
@@ -350,9 +386,10 @@ export function createAppServer(options = {}) {
       if (pathname === "/api/health" && req.method === "GET") {
         return sendJson(res, 200, {
           ok: true,
-          app: "m211-labels",
-          version: "1.0.0",
+          app: "PrintUtilBrady",
+          version: "2.0.0",
           sdkReady: fs.existsSync(path.join(SDK_DIST_DIR, "bundle.js")),
+          barcodeReady: fs.existsSync(path.join(BWIP_DIST_DIR, "bwip-js-min.js")),
         });
       }
 
@@ -409,7 +446,10 @@ export function createAppServer(options = {}) {
       }
 
       if (pathname === "/api/templates" && req.method === "GET") {
-        const templates = await readTemplates(templatesFile);
+        const templates = await serializeTemplateWrite(async () => {
+          await migrateLegacyTemplatesIfAbsent(templatesFile);
+          return readTemplates(templatesFile);
+        });
         return sendJson(res, 200, { templates });
       }
 
@@ -430,6 +470,7 @@ export function createAppServer(options = {}) {
           return sendJson(res, 400, { error: "Template requires non-empty name and state object." });
         }
         const saved = await serializeTemplateWrite(async () => {
+          await migrateLegacyTemplatesIfAbsent(templatesFile);
           const templates = await readTemplates(templatesFile);
           const id =
             typeof body.id === "string" && body.id.trim()
@@ -454,12 +495,23 @@ export function createAppServer(options = {}) {
       if (pathname.startsWith("/api/templates/") && req.method === "DELETE") {
         const id = pathname.slice("/api/templates/".length);
         const result = await serializeTemplateWrite(async () => {
+          await migrateLegacyTemplatesIfAbsent(templatesFile);
           const templates = await readTemplates(templatesFile);
           const next = templates.filter((t) => t.id !== id);
           await writeTemplatesAtomic(next, templatesFile);
           return { templates: next };
         });
         return sendJson(res, 200, result);
+      }
+
+      // Serve vendor browser libraries (bwip-js + read-excel-file) cleanly in local mode too.
+      if (pathname === "/vendor/bwip-js-min.js") {
+        const target = path.join(BWIP_DIST_DIR, "bwip-js-min.js");
+        if (await serveStaticFile(res, target)) return;
+      }
+      if (pathname === "/vendor/read-excel-file.min.js") {
+        const target = path.join(XLSX_BUNDLE_DIR, "read-excel-file.min.js");
+        if (await serveStaticFile(res, target)) return;
       }
 
       // Serve Brady Web SDK assets (bundle.js + brady_printing_core_web.wasm + pdf workers)
@@ -503,6 +555,6 @@ export function createAppServer(options = {}) {
 if (process.argv[1] === __filename) {
   const server = createAppServer();
   server.listen(DEFAULT_PORT, DEFAULT_HOST, () => {
-    console.log(`m211-labels listening on http://${DEFAULT_HOST}:${DEFAULT_PORT}`);
+    console.log(`PrintUtilBrady listening on http://${DEFAULT_HOST}:${DEFAULT_PORT}`);
   });
 }

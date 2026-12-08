@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=PrintUtilBrady
+GenericName=Brady Label Printer Studio
+Comment=Design and print labels to a Brady M211 over Bluetooth
+Exec=/home/gryngo/.local/bin/PrintUtilBrady
+Icon=PrintUtilBrady
+Terminal=false
+Categories=Utility;Office;Electronics;
+StartupWMClass=PrintUtilBrady
+Keywords=printutilbrady;brady;m211;label;printer;bluetooth;wire;patch;panel;terminal;barcode;bws;onedrive;

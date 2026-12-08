@@ -2,6 +2,10 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   resolveActiveSupply,
+  resolveLiveCartridge,
+  resolvePresetSupply,
+  suppliesDifferMaterially,
+  evaluateSupplyCompatibility,
   estimateRemainingSupply,
   parseDimensionsString,
   DEFAULT_M211_DPI,
@@ -99,4 +103,112 @@ test("resolveActiveSupply recognizes live M21-750-427 even when SDK leaves isSup
   assert.equal(live.tapeHeightIn, 0.75);
   assert.equal(live.isSelfLam, true);
   assert.equal(live.printableHeightIn, 0.255);
+});
+
+test("PermaSleeve is not misclassified as self-lam, wide self-lam keeps full width, and die-cut self-lam avoids double-crop", () => {
+  const sleeve = resolveLiveCartridge(
+    {
+      connected: true,
+      supplyName: "M21-375-C-342",
+      supplyWidth: 0.645,
+      supplyHeight: 0.5,
+      zoneDimensions: [{ Width: "5700", Height: "5000" }],
+      mediaIsDieCut: false,
+    },
+    1.5
+  );
+  assert.equal(sleeve.isPermaSleeve, true);
+  assert.equal(sleeve.isSelfLam, false);
+  assert.equal(sleeve.tapeHeightIn, 0.645);
+
+  const wideSelfLam = resolveLiveCartridge(
+    {
+      connected: true,
+      supplyName: "M21-1000-427",
+      supplyWidth: 1.0,
+      supplyHeight: 0.5,
+      zoneDimensions: [{ Width: "3750", Height: "5000" }],
+      mediaIsDieCut: false,
+    },
+    1.5
+  );
+  assert.equal(wideSelfLam.tapeHeightIn, 1.0);
+  assert.equal(wideSelfLam.isSelfLam, true);
+  assert.equal(wideSelfLam.printableHeightIn, 0.375);
+
+  const dieCutSelfLam = resolveLiveCartridge(
+    {
+      connected: true,
+      supplyName: "M21-11-427",
+      supplyWidth: 0.75,
+      supplyHeight: 0.5,
+      zoneDimensions: [{ Width: "3700", Height: "5000" }],
+      mediaIsDieCut: true,
+    },
+    2.0
+  );
+  assert.equal(dieCutSelfLam.isDieCut, true);
+  assert.equal(dieCutSelfLam.isSelfLam, true);
+  assert.equal(dieCutSelfLam.tapeHeightIn, 0.75);
+  assert.equal(dieCutSelfLam.labelLengthIn, 0.5);
+  assert.ok(dieCutSelfLam.printableHeightIn > 0.35 && dieCutSelfLam.printableHeightIn < 0.39);
+});
+
+test("cartridge swap mismatch detection and compatibility evaluation catch type/offset/mode changes", () => {
+  const prev = resolvePresetSupply("M21-750-427", 1.5);
+  const next = resolvePresetSupply("M21-500-595-WT", 2.0);
+  assert.equal(suppliesDifferMaterially(prev, next), true);
+  assert.equal(suppliesDifferMaterially(prev, resolvePresetSupply("M21-750-427", 2.0)), false);
+
+  const compat = evaluateSupplyCompatibility(
+    { mode: "text", print: { xOffset: -0.12 } },
+    next,
+    prev
+  );
+  assert.equal(compat.compatible, true);
+  assert.ok(compat.changes.some((c) => /0\.75".*0\.50"/.test(c)));
+  assert.ok(compat.changes.some((c) => /-0\.12".*0\.00"/.test(c)));
+
+  const dieCut = resolvePresetSupply("M21-11-499", 1.0);
+  const stripCompat = evaluateSupplyCompatibility({ mode: "patch-panel", print: { xOffset: 0 } }, dieCut, prev);
+  assert.equal(stripCompat.compatible, false);
+  assert.equal(stripCompat.recommendedMode, "text");
+  assert.ok(stripCompat.warnings.length > 0);
+
+  // Ordinary die-cut with 0.75" cross-tape width and 0.50" feed length must NOT transpose axes
+  const wideShortDieCut = resolveLiveCartridge(
+    {
+      connected: true,
+      supplyName: "M21-CUSTOM-DIE",
+      supplyWidth: 0.75,
+      supplyHeight: 0.5,
+      mediaIsDieCut: true,
+    },
+    1.0
+  );
+  assert.equal(wideShortDieCut.tapeHeightIn, 0.75);
+  assert.equal(wideShortDieCut.labelLengthIn, 0.5);
+
+  // Same SKU with different measured printable band height must be flagged as materially different
+  const bandA = { ...prev, printableHeightIn: 0.255 };
+  const bandB = { ...prev, printableHeightIn: 0.375 };
+  assert.equal(suppliesDifferMaterially(bandA, bandB), true);
+
+  // Live M21-1500-427 with OffsetX=8100 must match its preset without looping Adapt AND auto-set X = -0.81"
+  const live1500 = resolveLiveCartridge(
+    {
+      connected: true,
+      supplyName: "M21-1500-427",
+      supplyWidth: 1.5,
+      supplyHeight: 0.5,
+      zoneDimensions: [{ Width: "5000", Height: "5000", OffsetX: "8100", OffsetY: "0" }],
+      mediaIsDieCut: false,
+      dotsPerInch: 203,
+    },
+    2.0
+  );
+  const preset1500 = resolvePresetSupply("M21-1500-427", 2.0);
+  assert.equal(suppliesDifferMaterially(preset1500, live1500), false);
+  assert.equal(live1500.defaultXOffset, -0.81);
+  assert.equal(preset1500.defaultXOffset, -0.81);
 });

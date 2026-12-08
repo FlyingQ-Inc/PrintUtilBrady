@@ -252,8 +252,25 @@ export function parseDelimitedText(input, options = {}) {
 }
 
 /**
+ * Formats dynamic date/time tokens ({date}, {iso-date}, {time}, {datetime}).
+ */
+export function formatDateTimeToken(kind, nowInput = null) {
+  const d = nowInput instanceof Date ? nowInput : new Date();
+  const pad2 = (n) => String(n).padStart(2, "0");
+  const yyyy = d.getFullYear();
+  const mm = pad2(d.getMonth() + 1);
+  const dd = pad2(d.getDate());
+  const hh = pad2(d.getHours());
+  const min = pad2(d.getMinutes());
+  if (kind === "iso-date") return `${yyyy}-${mm}-${dd}`;
+  if (kind === "time") return `${hh}:${min}`;
+  if (kind === "datetime") return `${yyyy}-${mm}-${dd} ${hh}:${min}`;
+  return `${mm}/${dd}/${yyyy}`;
+}
+
+/**
  * Replaces {{Column}} placeholders first (so CSV columns named "seq" never collide),
- * then {seq}, {seq2}, and {index} sequence tokens.
+ * then {seq}, {seq2}, {index}, and dynamic date/time tokens ({date}, {iso-date}, {time}, {datetime}).
  */
 export function interpolateTemplate(template, context = {}) {
   const raw = String(template ?? "");
@@ -275,15 +292,18 @@ export function interpolateTemplate(template, context = {}) {
 
   // Single-pass token replacement avoids double-expanding braces produced by CSV values.
   return raw.replace(
-    /\{\{\s*([^}]+?)\s*\}\}|\{(seq|seq2|index)\}/gi,
-    (match, colKey, seqKey) => {
+    /\{\{\s*([^}]+?)\s*\}\}|\{(seq|seq2|index|date|iso-date|time|datetime)\}/gi,
+    (match, colKey, tokenKey) => {
       if (colKey !== undefined) {
         return String(lookupColumn(colKey.trim()));
       }
-      const key = seqKey.toLowerCase();
+      const key = tokenKey.toLowerCase();
       if (key === "seq" && context.seq !== undefined) return String(context.seq);
       if (key === "seq2" && context.seq2 !== undefined) return String(context.seq2);
       if (key === "index" && context.index !== undefined) return String(context.index);
+      if (key === "date" || key === "iso-date" || key === "time" || key === "datetime") {
+        return formatDateTimeToken(key, context.now);
+      }
       return match;
     }
   );
@@ -293,7 +313,7 @@ export function interpolateTemplate(template, context = {}) {
  * Expands the current batch configuration and also reports truncation / empty-CSV status.
  */
 export function supportsCableEndReversal(mode) {
-  return mode === "text" || mode === "wire-wrap" || mode === "flag";
+  return mode === "text" || mode === "wire-wrap" || mode === "flag" || mode === "sleeve";
 }
 
 export function expandBatchResult(state) {
@@ -415,6 +435,100 @@ export function expandBatchResult(state) {
       };
     }
 
+    if (mode === "breaker-box") {
+      const cells = buildStripCells(state.breakerBox, ctx, idx);
+      return {
+        index: idx,
+        pairId,
+        endTag,
+        title: `${cells[0]?.top || "CKT"} … ${cells[cells.length - 1]?.top || ""}`,
+        cells,
+        context: ctx,
+      };
+    }
+
+    if (mode === "barcode") {
+      let value;
+      let labelText;
+      if (hasMappedLines) {
+        value = line1Col
+          ? `${line1Prefix}${lookupCtxCol(ctx, line1Col)}`
+          : interpolateTemplate(state.barcode?.value ?? "", ctx);
+        labelText = line2Col
+          ? `${line2Prefix}${lookupCtxCol(ctx, line2Col)}`
+          : interpolateTemplate(state.barcode?.labelText ?? "", ctx);
+      } else {
+        value = interpolateTemplate(state.barcode?.value ?? "", ctx);
+        labelText = interpolateTemplate(state.barcode?.labelText ?? "", ctx);
+      }
+      return {
+        index: idx,
+        pairId,
+        endTag,
+        title: `${value || labelText || `Barcode ${idx + 1}`}`,
+        primaryText: value,
+        secondaryText: labelText,
+        context: ctx,
+      };
+    }
+
+    if (mode === "sleeve") {
+      let text;
+      if (hasMappedLines) {
+        text = buildMappedTwoLines(state.sleeve?.text);
+      } else {
+        const raw = interpolateTemplate(state.sleeve?.text ?? "", ctx);
+        if (reversed) {
+          const parts = raw.split("\n");
+          text = parts.length >= 2 ? [parts[1], parts[0], ...parts.slice(2)].join("\n") : raw;
+        } else {
+          text = raw;
+        }
+      }
+      return {
+        index: idx,
+        pairId,
+        endTag,
+        title: `${tagPrefix}${text.replace(/\n/g, " / ") || `Sleeve ${idx + 1}`}`,
+        primaryText: text,
+        context: ctx,
+      };
+    }
+
+    if (mode === "pipe-marker") {
+      const primary = hasMappedLines && line1Col
+        ? `${line1Prefix}${lookupCtxCol(ctx, line1Col)}`
+        : interpolateTemplate(state.pipeMarker?.text ?? "", ctx);
+      const secondary = hasMappedLines && line2Col
+        ? `${line2Prefix}${lookupCtxCol(ctx, line2Col)}`
+        : interpolateTemplate(state.pipeMarker?.subText ?? "", ctx);
+      return {
+        index: idx,
+        pairId,
+        endTag,
+        title: `${primary || `Pipe ${idx + 1}`}`,
+        primaryText: primary,
+        secondaryText: secondary,
+        context: ctx,
+      };
+    }
+
+    if (mode === "safety") {
+      const primary = hasMappedLines && line1Col
+        ? `${line1Prefix}${lookupCtxCol(ctx, line1Col)}`
+        : interpolateTemplate(state.safety?.message ?? "", ctx);
+      const header = interpolateTemplate(state.safety?.header ?? "WARNING", ctx);
+      return {
+        index: idx,
+        pairId,
+        endTag,
+        title: `${header}: ${primary.replace(/\n/g, " / ") || `Safety ${idx + 1}`}`,
+        primaryText: primary,
+        secondaryText: header,
+        context: ctx,
+      };
+    }
+
     let text;
     if (hasMappedLines) {
       text = buildMappedTwoLines(state.text?.content);
@@ -520,10 +634,15 @@ export function expandBatchResult(state) {
     }
 
     if (
-      (mode === "patch-panel" || mode === "terminal-block") &&
+      (mode === "patch-panel" || mode === "terminal-block" || mode === "breaker-box") &&
       state.batch?.csvFillStripCells
     ) {
-      const stripCfg = mode === "patch-panel" ? state.patchPanel : state.terminalBlock;
+      const stripCfg =
+        mode === "patch-panel"
+          ? state.patchPanel
+          : mode === "breaker-box"
+            ? state.breakerBox
+            : state.terminalBlock;
       const perStrip = Math.max(1, Math.min(48, parseFiniteInt(stripCfg?.count, 8)));
       const labelCol = state.batch?.csvStripColumn || parsed.headers[0] || "1";
       const subCol = state.batch?.csvStripSubColumn || "";

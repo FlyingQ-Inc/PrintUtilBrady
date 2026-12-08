@@ -83,8 +83,8 @@ test("parseSimpleToml parses Omarchy colors.toml cleanly", () => {
   assert.equal(parsed.background, "#1e1e2e");
 });
 
-test("server exposes health, theme, SDK bundle, and atomic template CRUD", async () => {
-  const tmpDir = await fsp.mkdtemp(path.join(os.tmpdir(), "m211-test-"));
+test("server exposes health, theme, SDK/vendor bundles, and atomic template CRUD", async () => {
+  const tmpDir = await fsp.mkdtemp(path.join(os.tmpdir(), "printutilbrady-test-"));
   const themePath = path.join(tmpDir, "colors.toml");
   const templatesFile = path.join(tmpDir, "templates.json");
   await fsp.writeFile(themePath, 'accent = "#ff9900"\nbackground = "#111111"\n', "utf8");
@@ -97,7 +97,12 @@ test("server exposes health, theme, SDK bundle, and atomic template CRUD", async
   try {
     const health = await (await fetch(`${base}/api/health`)).json();
     assert.equal(health.ok, true);
+    assert.equal(health.app, "PrintUtilBrady");
     assert.equal(health.sdkReady, true);
+    assert.equal(health.barcodeReady, true);
+
+    const bwipRes = await fetch(`${base}/vendor/bwip-js-min.js`);
+    assert.equal(bwipRes.status, 200);
 
     const theme = await (await fetch(`${base}/api/theme`)).json();
     assert.equal(theme.accent, "#ff9900");

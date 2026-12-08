@@ -1,5 +1,133 @@
-// High-DPI label layout & thermal monochrome bitmap renderer for Brady M211.
+// High-DPI label layout, barcode/symbol/logo, & thermal monochrome bitmap renderer for PrintUtilBrady.
 import { mmToIn, inToMm, DEFAULT_M211_DPI } from "./supplies.js";
+import { drawSymbolToCanvas } from "./symbols.js";
+
+export const BARCODE_SYMBOLOGIES = [
+  { id: "code128", label: "Code 128 (Auto)", is2D: false },
+  { id: "code39", label: "Code 39", is2D: false },
+  { id: "qrcode", label: "QR Code (2D)", is2D: true },
+  { id: "datamatrix", label: "DataMatrix (2D)", is2D: true },
+  { id: "interleaved2of5", label: "Interleaved 2 of 5 (ITF)", is2D: false },
+  { id: "upca", label: "UPC-A (11-12 digits)", is2D: false },
+  { id: "ean13", label: "EAN-13 (12-13 digits)", is2D: false },
+  { id: "codabar", label: "Codabar", is2D: false },
+  { id: "pdf417", label: "PDF417 (2D)", is2D: true },
+  { id: "azteccode", label: "Aztec Code (2D)", is2D: true },
+  { id: "gs1-128", label: "GS1-128", is2D: false },
+  { id: "msi", label: "MSI Plessey", is2D: false },
+];
+
+const _barcodeCache = new Map();
+let _cachedLogoSrc = "";
+let _cachedLogoImg = null;
+
+export function setRendererLogoImage(dataUrl, imgEl) {
+  _cachedLogoSrc = dataUrl || "";
+  _cachedLogoImg = imgEl || null;
+}
+
+function renderBarcodeCanvas(value, cfg, fgColor) {
+  const bwip = typeof window !== "undefined" ? window.bwipjs : null;
+  if (!bwip || typeof bwip.toCanvas !== "function") {
+    return { canvas: null, error: "Barcode library loading..." };
+  }
+  const bcid = cfg?.symbology || "code128";
+  const text = String(value || "").trim();
+  if (!text) {
+    return { canvas: null, error: "Enter barcode data" };
+  }
+  const symMeta = BARCODE_SYMBOLOGIES.find((s) => s.id === bcid) || BARCODE_SYMBOLOGIES[0];
+  const includetext = !symMeta.is2D && cfg?.showHumanText !== false;
+  const barColor = (fgColor || "#000000").replace(/^#/, "");
+  const scale = Math.max(1, Math.min(4, Math.round(Number(cfg?.density) || 2)));
+  const cacheKey = `${bcid}|${text}|${includetext ? 1 : 0}|${scale}|${barColor}|${cfg?.ecLevel || "M"}`;
+  if (_barcodeCache.has(cacheKey)) {
+    return _barcodeCache.get(cacheKey);
+  }
+  const off = document.createElement("canvas");
+  try {
+    const opts = {
+      bcid,
+      text,
+      scale,
+      includetext,
+      textxalign: "center",
+      barcolor: barColor,
+      textcolor: barColor,
+      paddingwidth: 2,
+      paddingheight: 2,
+    };
+    if (!symMeta.is2D) {
+      opts.height = Math.max(6, Math.min(20, Number(cfg?.barHeightMm) || 10));
+    } else if (bcid === "qrcode") {
+      opts.eclevel = cfg?.ecLevel || "M";
+    }
+    bwip.toCanvas(off, opts);
+    const result = { canvas: off, error: "" };
+    if (_barcodeCache.size > 80) _barcodeCache.clear();
+    _barcodeCache.set(cacheKey, result);
+    return result;
+  } catch (err) {
+    return { canvas: null, error: err?.message || "Invalid barcode value" };
+  }
+}
+
+function drawDitheredLogo(ctx, img, x, y, w, h, forPrint, threshold = 165) {
+  if (!img || !img.naturalWidth || !img.naturalHeight || w <= 2 || h <= 2) return;
+  const aspect = img.naturalWidth / img.naturalHeight;
+  let drawW = w;
+  let drawH = w / aspect;
+  if (drawH > h) {
+    drawH = h;
+    drawW = h * aspect;
+  }
+  const dx = Math.round(x + (w - drawW) / 2);
+  const dy = Math.round(y + (h - drawH) / 2);
+  const iw = Math.max(2, Math.round(drawW));
+  const ih = Math.max(2, Math.round(drawH));
+
+  if (!forPrint) {
+    ctx.drawImage(img, dx, dy, iw, ih);
+    return;
+  }
+
+  // Floyd-Steinberg 1-bit monochrome dithering for crisp thermal logo printing
+  const tmp = document.createElement("canvas");
+  tmp.width = iw;
+  tmp.height = ih;
+  const tctx = tmp.getContext("2d", { willReadFrequently: true });
+  tctx.fillStyle = "#ffffff";
+  tctx.fillRect(0, 0, iw, ih);
+  tctx.drawImage(img, 0, 0, iw, ih);
+  const idata = tctx.getImageData(0, 0, iw, ih);
+  const d = idata.data;
+  const gray = new Float32Array(iw * ih);
+  for (let i = 0; i < iw * ih; i++) {
+    gray[i] = d[i * 4] * 0.299 + d[i * 4 + 1] * 0.587 + d[i * 4 + 2] * 0.114;
+  }
+  for (let py = 0; py < ih; py++) {
+    for (let px = 0; px < iw; px++) {
+      const idx = py * iw + px;
+      const oldVal = gray[idx];
+      const newVal = oldVal < threshold ? 0 : 255;
+      const err = oldVal - newVal;
+      gray[idx] = newVal;
+      if (px + 1 < iw) gray[idx + 1] += err * (7 / 16);
+      if (py + 1 < ih) {
+        if (px > 0) gray[idx + iw - 1] += err * (3 / 16);
+        gray[idx + iw] += err * (5 / 16);
+        if (px + 1 < iw) gray[idx + iw + 1] += err * (1 / 16);
+      }
+      const o = idx * 4;
+      d[o] = newVal;
+      d[o + 1] = newVal;
+      d[o + 2] = newVal;
+      d[o + 3] = 255;
+    }
+  }
+  tctx.putImageData(idata, 0, 0);
+  ctx.drawImage(tmp, dx, dy);
+}
 
 const FONT_STACKS = {
   sans: '"Inter", "DejaVu Sans", "Liberation Sans", Arial, sans-serif',
@@ -176,17 +304,17 @@ function getPrintableBandRect(widthPx, heightPx, supply, state) {
 function drawSelfLamTailGuide(ctx, band, widthPx, scale) {
   if (!band.isSelfLam || band.tailH <= 2) return;
   ctx.save();
-  ctx.fillStyle = "rgba(137, 180, 250, 0.16)";
+  ctx.fillStyle = "rgba(212, 140, 70, 0.16)";
   ctx.fillRect(0, band.tailY, widthPx, band.tailH);
   const seamY = band.zonePos === "top" ? band.h : band.tailH;
-  ctx.strokeStyle = "rgba(137, 180, 250, 0.85)";
+  ctx.strokeStyle = "rgba(212, 140, 70, 0.85)";
   ctx.setLineDash([6 * scale, 4 * scale]);
   ctx.lineWidth = Math.max(1, 1.5 * scale);
   ctx.beginPath();
   ctx.moveTo(0, seamY);
   ctx.lineTo(widthPx, seamY);
   ctx.stroke();
-  ctx.fillStyle = "rgba(70, 95, 140, 0.82)";
+  ctx.fillStyle = "rgba(122, 82, 42, 0.88)";
   ctx.font = fontCss({ family: "sans", sizePx: Math.max(9, Math.round(10 * scale)), bold: true });
   ctx.textAlign = "center";
   ctx.textBaseline = "middle";
@@ -487,7 +615,7 @@ export function computeLabelDimensionsIn(state, supply, item) {
       if (neededIn > supply.labelLengthIn + 0.01) {
         geometryWarning = `Flag needs ${neededIn.toFixed(2)}" length, which exceeds the fixed ${supply.labelLengthIn.toFixed(2)}" die-cut supply. Switch to continuous tape or shrink wing length.`;
       }
-    } else if (mode === "patch-panel" || mode === "terminal-block") {
+    } else if (mode === "patch-panel" || mode === "terminal-block" || mode === "breaker-box") {
       geometryWarning = `Die-cut supply (${supply.labelLengthIn.toFixed(2)}") is fixed length; switch to a continuous cartridge for exact-pitch strips.`;
     }
     return {
@@ -496,6 +624,75 @@ export function computeLabelDimensionsIn(state, supply, item) {
       dpi,
       autoComputed: false,
       geometryWarning,
+    };
+  }
+
+  if (mode === "breaker-box") {
+    const count = Math.max(1, Math.min(48, Math.floor(Number(state.breakerBox?.count) || 8)));
+    const pitchMm = Math.max(10, Math.min(40, Number(state.breakerBox?.pitchMm) || 25.4));
+    const totalMm = count * pitchMm;
+    const requiredIn = mmToIn(totalMm);
+    const maxFittingPoles = Math.max(1, Math.floor((MAX_STRIP_LENGTH_IN * 25.4) / pitchMm));
+    const geometryWarning =
+      requiredIn > MAX_STRIP_LENGTH_IN
+        ? `Breaker strip needs ${requiredIn.toFixed(2)}" for ${count} poles (only ${maxFittingPoles} poles fit in the ${MAX_STRIP_LENGTH_IN}" limit; ${count - maxFittingPoles} circuits would be cut off). Reduce poles to ≤ ${maxFittingPoles} and split across a batch.`
+        : "";
+    return {
+      widthIn: Math.max(0.75, Math.min(MAX_STRIP_LENGTH_IN, requiredIn)),
+      heightIn: tapeH,
+      dpi,
+      autoComputed: true,
+      totalMm,
+      maxFittingCells: maxFittingPoles,
+      geometryWarning,
+    };
+  }
+
+  if (mode === "barcode") {
+    const cfg = state.barcode || {};
+    const lenIn = Math.max(0.75, Math.min(10, Number(cfg.lengthIn) || 2.25));
+    return {
+      widthIn: lenIn,
+      heightIn: tapeH,
+      dpi,
+      autoComputed: false,
+      geometryWarning: "",
+    };
+  }
+
+  if (mode === "sleeve") {
+    const cfg = state.sleeve || {};
+    const lenIn = Math.max(0.5, Math.min(6, Number(cfg.lengthIn) || 1.5));
+    return {
+      widthIn: lenIn,
+      heightIn: tapeH,
+      dpi,
+      autoComputed: false,
+      geometryWarning: "",
+    };
+  }
+
+  if (mode === "pipe-marker") {
+    const cfg = state.pipeMarker || {};
+    const lenIn = Math.max(1.0, Math.min(12, Number(cfg.lengthIn) || 3.0));
+    return {
+      widthIn: lenIn,
+      heightIn: tapeH,
+      dpi,
+      autoComputed: false,
+      geometryWarning: "",
+    };
+  }
+
+  if (mode === "safety") {
+    const cfg = state.safety || {};
+    const lenIn = Math.max(1.0, Math.min(10, Number(cfg.lengthIn) || 2.75));
+    return {
+      widthIn: lenIn,
+      heightIn: tapeH,
+      dpi,
+      autoComputed: false,
+      geometryWarning: "",
     };
   }
 
@@ -640,6 +837,7 @@ export function renderLabelToCanvas(canvas, state, supply, item, options = {}) {
 
   let smallestFontPx = null;
   let textClipped = false;
+  let renderError = "";
   const recordTextMetrics = (res) => {
     if (!res) return;
     if (res.sizePx != null) {
@@ -679,6 +877,37 @@ export function renderLabelToCanvas(canvas, state, supply, item, options = {}) {
       h: Math.max(8, band.h - (padY + innerPad) * 2),
     };
 
+    const textColor = inverted ? bg : fg;
+    const hasLogo = Boolean(state.media?.logoDataUrl && _cachedLogoImg && state.media.logoDataUrl === _cachedLogoSrc);
+    const hasSymbol = Boolean(cfg.symbolId && cfg.symbolId !== "none");
+    if (cfg.rotation !== 90 && (hasLogo || hasSymbol) && box.w > box.h * 1.4) {
+      const mediaSize = Math.round(box.h * 0.86);
+      const mediaPad = Math.max(4, Math.round(effDpi * 0.04));
+      if (hasLogo) {
+        drawDitheredLogo(
+          ctx,
+          _cachedLogoImg,
+          box.x,
+          box.y + (box.h - mediaSize) / 2,
+          mediaSize,
+          mediaSize,
+          forPrint,
+          Number(state.media?.logoThreshold) || 165
+        );
+      } else if (hasSymbol) {
+        drawSymbolToCanvas(
+          ctx,
+          cfg.symbolId,
+          box.x,
+          box.y + (box.h - mediaSize) / 2,
+          mediaSize,
+          textColor
+        );
+      }
+      box.x += mediaSize + mediaPad;
+      box.w = Math.max(8, box.w - mediaSize - mediaPad);
+    }
+
     if (cfg.rotation === 90) {
       ctx.save();
       ctx.translate(band.x + band.w / 2, band.y + band.h / 2);
@@ -698,7 +927,7 @@ export function renderLabelToCanvas(canvas, state, supply, item, options = {}) {
             fontPt: cfg.fontPt || 16,
             dpi: effDpi,
             scale,
-            color: inverted ? bg : fg,
+            color: textColor,
             layoutFit,
             lineBalance,
           }
@@ -717,7 +946,7 @@ export function renderLabelToCanvas(canvas, state, supply, item, options = {}) {
           fontPt: cfg.fontPt || 16,
           dpi: effDpi,
           scale,
-          color: inverted ? bg : fg,
+          color: textColor,
           layoutFit,
           lineBalance,
         })
@@ -725,7 +954,11 @@ export function renderLabelToCanvas(canvas, state, supply, item, options = {}) {
     }
   } else if (mode === "wire-wrap") {
     const cfg = state.wireWrap || {};
-    const text = String(item?.primaryText ?? cfg.text ?? "").trim() || "CBL-01";
+    const rawWrap = String(item?.primaryText ?? cfg.text ?? "").trim();
+    const text = rawWrap || (forPrint ? "" : "CBL-01");
+    if (forPrint && !rawWrap) {
+      renderError = "Wire wrap text is blank.";
+    }
     const lines = text.split("\n");
     const printableIn = band.h / effDpi;
 
@@ -828,9 +1061,9 @@ export function renderLabelToCanvas(canvas, state, supply, item, options = {}) {
     // Draw fold/wrap center zone indicator
     if (!forPrint) {
       ctx.save();
-      ctx.fillStyle = "rgba(137, 180, 250, 0.16)";
+      ctx.fillStyle = "rgba(212, 140, 70, 0.16)";
       ctx.fillRect(wingPx, 0, gapPx, heightPx);
-      ctx.strokeStyle = "rgba(137, 180, 250, 0.8)";
+      ctx.strokeStyle = "rgba(212, 140, 70, 0.85)";
       ctx.setLineDash([5 * scale, 4 * scale]);
       ctx.lineWidth = Math.max(1, 1.5 * scale);
       ctx.beginPath();
@@ -924,7 +1157,7 @@ export function renderLabelToCanvas(canvas, state, supply, item, options = {}) {
     for (let i = 0; i < count; i++) {
       if (i > 0 && groupSize > 0 && i % groupSize === 0 && groupGapPx > 0) {
         if (!forPrint) {
-          ctx.fillStyle = "rgba(137, 180, 250, 0.12)";
+          ctx.fillStyle = "rgba(212, 140, 70, 0.14)";
           ctx.fillRect(cursorX, 0, groupGapPx, heightPx);
         }
         if (cfg.separators !== "none") {
@@ -1105,6 +1338,331 @@ export function renderLabelToCanvas(canvas, state, supply, item, options = {}) {
         );
       }
     }
+  } else if (mode === "barcode") {
+    const cfg = state.barcode || {};
+    const value = String(item?.primaryText ?? cfg.value ?? "").trim();
+    const caption = String(item?.secondaryText ?? cfg.labelText ?? "").trim();
+    const symMeta = BARCODE_SYMBOLOGIES.find((s) => s.id === (cfg.symbology || "code128")) || BARCODE_SYMBOLOGIES[0];
+    const strokePx = Math.max(2, Math.round(effDpi * 0.012));
+
+    if (cfg.border && cfg.border !== "none") {
+      drawBorder(ctx, band.x + padX / 2, band.y + padY / 2, band.w - padX, band.h - padY, cfg.border, strokePx, fg);
+    }
+    const inset = cfg.border && cfg.border !== "none" ? strokePx * 2 : 0;
+    const inner = {
+      x: band.x + padX + inset,
+      y: band.y + padY + inset,
+      w: Math.max(12, band.w - (padX + inset) * 2),
+      h: Math.max(12, band.h - (padY + inset) * 2),
+    };
+
+    const bcRes = renderBarcodeCanvas(value, cfg, fg);
+    const sideBySide = Boolean(caption) && (symMeta.is2D || cfg.textPosition === "side");
+    let bcBox = inner;
+    let txtBox = null;
+
+    if (caption) {
+      if (sideBySide) {
+        const bcW = symMeta.is2D
+          ? Math.min(inner.h, Math.round(inner.w * 0.42))
+          : Math.round(inner.w * 0.56);
+        const gap = Math.max(4, Math.round(effDpi * 0.05));
+        bcBox = { x: inner.x, y: inner.y, w: bcW, h: inner.h };
+        txtBox = {
+          x: inner.x + bcW + gap,
+          y: inner.y,
+          w: Math.max(8, inner.w - bcW - gap),
+          h: inner.h,
+        };
+      } else {
+        const txtH = Math.max(14, Math.round(inner.h * 0.28));
+        bcBox = { x: inner.x, y: inner.y, w: inner.w, h: Math.max(12, inner.h - txtH - 2) };
+        txtBox = { x: inner.x, y: inner.y + bcBox.h + 2, w: inner.w, h: txtH };
+      }
+    }
+
+    if (bcRes.canvas) {
+      const cw = bcRes.canvas.width;
+      const ch = bcRes.canvas.height;
+      let drawW = bcBox.w;
+      let drawH = bcBox.h;
+      if (symMeta.is2D) {
+        const sq = Math.min(bcBox.w, bcBox.h);
+        drawW = sq;
+        drawH = sq;
+      } else {
+        const ratio = Math.min(bcBox.w / cw, bcBox.h / ch);
+        drawW = Math.max(8, Math.round(cw * ratio));
+        drawH = Math.max(8, Math.round(ch * ratio));
+      }
+      const bx = Math.round(bcBox.x + (bcBox.w - drawW) / 2);
+      const by = Math.round(bcBox.y + (bcBox.h - drawH) / 2);
+      ctx.save();
+      ctx.imageSmoothingEnabled = false;
+      ctx.drawImage(bcRes.canvas, bx, by, drawW, drawH);
+      ctx.restore();
+    } else {
+      renderError = bcRes.error || "Invalid barcode value.";
+      if (!forPrint) {
+        drawMultilineText(ctx, [renderError], bcBox, {
+          family: "mono",
+          bold: true,
+          align: "center",
+          autoFit: true,
+          dpi: effDpi,
+          scale,
+          color: fg,
+        });
+      }
+    }
+
+    if (txtBox && caption) {
+      recordTextMetrics(
+        drawMultilineText(ctx, caption.split("\n"), txtBox, {
+          family: cfg.fontFamily || "sans",
+          bold: true,
+          align: sideBySide ? "left" : "center",
+          autoFit: true,
+          dpi: effDpi,
+          scale,
+          color: fg,
+          layoutFit,
+          lineBalance,
+        })
+      );
+    }
+  } else if (mode === "breaker-box") {
+    const cfg = state.breakerBox || {};
+    const cells = item?.cells || [];
+    const count = Math.max(1, cells.length || Math.floor(Number(cfg.count) || 8));
+    const pitchPx = mmToIn(Math.max(10, Math.min(40, Number(cfg.pitchMm) || 25.4))) * effDpi;
+    const strokePx = Math.max(1.5, Math.round(effDpi * 0.011));
+
+    if (cfg.outerBorder !== false) {
+      drawBorder(ctx, strokePx / 2, strokePx / 2, widthPx - strokePx, heightPx - strokePx, "solid", strokePx, fg);
+    }
+    for (let i = 0; i < count; i++) {
+      const cellX = i * pitchPx;
+      const cell = cells[i] || { top: `CKT ${i + 1}`, bottom: "" };
+      if (i > 0 && cfg.separators !== "none") {
+        ctx.save();
+        ctx.strokeStyle = fg;
+        ctx.lineWidth = strokePx;
+        ctx.beginPath();
+        ctx.moveTo(cellX, 0);
+        ctx.lineTo(cellX, heightPx);
+        ctx.stroke();
+        ctx.restore();
+      }
+      const cellPad = Math.max(3, Math.round(pitchPx * 0.07));
+      const innerH = Math.max(8, heightPx - padY * 2);
+      const hasDesc = Boolean(cell.bottom && cell.bottom.trim());
+      if (cfg.orientation === "vertical") {
+        ctx.save();
+        ctx.translate(cellX + pitchPx / 2, heightPx / 2);
+        ctx.rotate(-Math.PI / 2);
+        drawMultilineText(
+          ctx,
+          hasDesc ? [cell.top, cell.bottom] : String(cell.top || "").split("\n"),
+          {
+            x: -innerH / 2,
+            y: -(pitchPx - cellPad * 2) / 2,
+            w: innerH,
+            h: Math.max(6, pitchPx - cellPad * 2),
+          },
+          { family: cfg.fontFamily || "sans", bold: true, align: "center", autoFit: true, dpi: effDpi, scale, color: fg }
+        );
+        ctx.restore();
+      } else if (hasDesc) {
+        drawMultilineText(
+          ctx,
+          [cell.top],
+          { x: cellX + cellPad, y: padY, w: Math.max(6, pitchPx - cellPad * 2), h: innerH * 0.44 },
+          { family: "mono", bold: true, align: "center", autoFit: true, dpi: effDpi, scale, color: fg }
+        );
+        drawMultilineText(
+          ctx,
+          [cell.bottom],
+          { x: cellX + cellPad, y: padY + innerH * 0.48, w: Math.max(6, pitchPx - cellPad * 2), h: innerH * 0.5 },
+          { family: cfg.fontFamily || "sans", bold: false, align: "center", autoFit: true, dpi: effDpi, scale, color: fg }
+        );
+      } else {
+        drawMultilineText(
+          ctx,
+          String(cell.top || "").split("\n"),
+          { x: cellX + cellPad, y: padY, w: Math.max(6, pitchPx - cellPad * 2), h: innerH },
+          { family: cfg.fontFamily || "sans", bold: true, align: "center", autoFit: true, dpi: effDpi, scale, color: fg }
+        );
+      }
+    }
+  } else if (mode === "sleeve") {
+    const cfg = state.sleeve || {};
+    const rawSleeve = String(item?.primaryText ?? cfg.text ?? "").trim();
+    if (forPrint && !rawSleeve) {
+      renderError = "Heat-shrink sleeve text is blank.";
+    }
+    const text = rawSleeve || (forPrint ? "" : "W-101");
+    const lines = text.split("\n");
+    // Draw subtle heat-shrink flattened sleeve crease lines in preview
+    if (!forPrint) {
+      ctx.save();
+      ctx.strokeStyle = "rgba(212, 140, 70, 0.55)";
+      ctx.setLineDash([6 * scale, 4 * scale]);
+      ctx.lineWidth = Math.max(1, 1.2 * scale);
+      const margin = Math.round(heightPx * 0.1);
+      ctx.beginPath();
+      ctx.moveTo(0, margin);
+      ctx.lineTo(widthPx, margin);
+      ctx.moveTo(0, heightPx - margin);
+      ctx.lineTo(widthPx, heightPx - margin);
+      ctx.stroke();
+      ctx.restore();
+    }
+    const sleevePadY = Math.max(padY, Math.round(band.h * 0.12));
+    const repeats = cfg.repeatTwo ? 2 : 1;
+    const slotH = (band.h - sleevePadY * 2) / repeats;
+    for (let r = 0; r < repeats; r++) {
+      recordTextMetrics(
+        drawMultilineText(
+          ctx,
+          lines,
+          {
+            x: band.x + padX * 1.4,
+            y: band.y + sleevePadY + r * slotH,
+            w: Math.max(8, band.w - padX * 2.8),
+            h: Math.max(8, slotH),
+          },
+          {
+            family: cfg.fontFamily || "mono",
+            bold: cfg.bold !== false,
+            align: "center",
+            autoFit: true,
+            dpi: effDpi,
+            scale,
+            color: fg,
+            layoutFit,
+            lineBalance,
+          }
+        )
+      );
+    }
+  } else if (mode === "pipe-marker") {
+    const cfg = state.pipeMarker || {};
+    const rawPipe = String(item?.primaryText ?? cfg.text ?? "").trim();
+    if (forPrint && !rawPipe) {
+      renderError = "Pipe marker contents text is blank.";
+    }
+    const primary = rawPipe || (forPrint ? "" : "PIPE CONTENTS");
+    const secondary = String(item?.secondaryText ?? cfg.subText ?? "").trim();
+    const inverted = Boolean(cfg.inverted);
+    const arrowDir = cfg.arrowDir || "right";
+    const ink = inverted ? bg : fg;
+
+    if (inverted) {
+      ctx.fillStyle = fg;
+      ctx.fillRect(band.x + padX / 2, band.y + padY / 2, band.w - padX, band.h - padY);
+    }
+    if (cfg.border !== "none") {
+      drawBorder(ctx, band.x + padX / 2, band.y + padY / 2, band.w - padX, band.h - padY, "solid", Math.max(2, Math.round(effDpi * 0.012)), ink);
+    }
+    const arrowSize = Math.round(Math.min(band.h * 0.72, band.w * 0.22));
+    const innerPad = Math.max(padX * 1.4, Math.round(effDpi * 0.06));
+    let leftX = band.x + innerPad;
+    let rightX = band.x + band.w - innerPad;
+
+    if (arrowDir === "left" || arrowDir === "both") {
+      drawSymbolToCanvas(ctx, "arrow-left", leftX, band.y + (band.h - arrowSize) / 2, arrowSize, ink);
+      leftX += arrowSize + padX;
+    }
+    if (arrowDir === "right" || arrowDir === "both") {
+      rightX -= arrowSize;
+      drawSymbolToCanvas(ctx, "arrow-right", rightX, band.y + (band.h - arrowSize) / 2, arrowSize, ink);
+      rightX -= padX;
+    }
+
+    const lines = secondary ? [primary, secondary] : primary.split("\n");
+    recordTextMetrics(
+      drawMultilineText(
+        ctx,
+        lines,
+        {
+          x: leftX,
+          y: band.y + padY * 1.4,
+          w: Math.max(12, rightX - leftX),
+          h: Math.max(10, band.h - padY * 2.8),
+        },
+        {
+          family: cfg.fontFamily || "sans",
+          bold: true,
+          align: "center",
+          autoFit: true,
+          dpi: effDpi,
+          scale,
+          color: ink,
+          layoutFit,
+          lineBalance,
+        }
+      )
+    );
+  } else if (mode === "safety") {
+    const cfg = state.safety || {};
+    const header = String(item?.secondaryText ?? cfg.header ?? "WARNING").trim() || "WARNING";
+    const rawMsg = String(item?.primaryText ?? cfg.message ?? "").trim();
+    if (forPrint && !rawMsg) {
+      renderError = "Safety message text is blank.";
+    }
+    const message = rawMsg || (forPrint ? "" : "SAFETY MESSAGE");
+    const symbolId = cfg.symbolId || "warning";
+    const strokePx = Math.max(2, Math.round(effDpi * 0.014));
+
+    drawBorder(ctx, band.x + padX / 2, band.y + padY / 2, band.w - padX, band.h - padY, "solid", strokePx, fg);
+    const ix = band.x + padX / 2 + strokePx;
+    const iy = band.y + padY / 2 + strokePx;
+    const iw = Math.max(12, band.w - padX - strokePx * 2);
+    const ih = Math.max(12, band.h - padY - strokePx * 2);
+
+    const headerH = Math.max(14, Math.round(ih * 0.36));
+    ctx.fillStyle = fg;
+    ctx.fillRect(ix, iy, iw, headerH);
+
+    // Header text (inverted white on black bar)
+    drawMultilineText(
+      ctx,
+      [header.toUpperCase()],
+      { x: ix + padX, y: iy + 1, w: Math.max(8, iw - padX * 2), h: Math.max(8, headerH - 2) },
+      { family: "sans", bold: true, align: "center", autoFit: true, dpi: effDpi, scale, color: bg }
+    );
+
+    const bodyY = iy + headerH + Math.max(2, Math.round(scale * 2));
+    const bodyH = Math.max(10, ih - headerH - Math.max(3, Math.round(scale * 3)));
+    let bodyX = ix + padX;
+    let bodyW = Math.max(10, iw - padX * 2);
+
+    if (symbolId && symbolId !== "none" && bodyW > bodyH * 1.6) {
+      const symSize = Math.round(bodyH * 0.88);
+      drawSymbolToCanvas(ctx, symbolId, bodyX, bodyY + (bodyH - symSize) / 2, symSize, fg);
+      bodyX += symSize + padX;
+      bodyW = Math.max(8, bodyW - symSize - padX);
+    }
+
+    recordTextMetrics(
+      drawMultilineText(
+        ctx,
+        message.split("\n"),
+        { x: bodyX, y: bodyY, w: bodyW, h: bodyH },
+        {
+          family: cfg.fontFamily || "sans",
+          bold: true,
+          align: "center",
+          autoFit: true,
+          dpi: effDpi,
+          scale,
+          color: fg,
+          layoutFit,
+          lineBalance,
+        }
+      )
+    );
   }
 
   // Apply clean 1-bit monochrome thermal threshold for print bitmaps so edges stay razor-sharp at 203 dpi,
@@ -1163,12 +1721,14 @@ export function renderLabelToCanvas(canvas, state, supply, item, options = {}) {
       : "";
 
   const finalWidthIn = forPrint ? finalWidthPx / dpi : dims.widthIn;
+  const renderedHeightIn = heightPx / (dpi * scale);
 
   return {
     widthPx: finalWidthPx,
     heightPx,
     widthIn: finalWidthIn,
     heightIn: dims.heightIn,
+    renderedHeightIn,
     widthMm: inToMm(finalWidthIn),
     heightMm: inToMm(dims.heightIn),
     dpi,
@@ -1176,6 +1736,7 @@ export function renderLabelToCanvas(canvas, state, supply, item, options = {}) {
     clipped: textClipped,
     readabilityWarning,
     geometryWarning: dims.geometryWarning || "",
+    renderError,
   };
 }
 
@@ -1184,10 +1745,13 @@ export function renderLabelToCanvas(canvas, state, supply, item, options = {}) {
  */
 export async function renderItemToPrintImage(state, supply, item) {
   const canvas = document.createElement("canvas");
-  renderLabelToCanvas(canvas, state, supply, item, { forPrint: true, previewScale: 1 });
+  const metrics = renderLabelToCanvas(canvas, state, supply, item, { forPrint: true, previewScale: 1 });
+  if (metrics.renderError) {
+    throw new Error(metrics.renderError);
+  }
   const dataUrl = canvas.toDataURL("image/png");
   const img = new Image();
   img.src = dataUrl;
   await img.decode();
-  return { img, dataUrl, width: canvas.width, height: canvas.height };
+  return { img, dataUrl, width: canvas.width, height: canvas.height, metrics };
 }

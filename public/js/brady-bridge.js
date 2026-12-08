@@ -1,11 +1,13 @@
 import BradySdk from "brady-web-sdk";
-import { normalizePercentage } from "./supplies.js";
+import { normalizePercentage, findPresetBySupplyName } from "./supplies.js";
 import { isStaticHost } from "./runtime.js";
 
 // Installed Brady Web SDK v3.3.4 manages M211 ownership persistence under this key.
+// MUST NOT BE RENAMED or Web Bluetooth ownership persistence breaks.
 const SDK_OWNERSHIP_STORAGE_KEY = "ownershipID";
 const LEGACY_OWNERSHIP_STORAGE_KEY = "m211_labels_ownership_id";
-const LAST_PRINTER_STORAGE_KEY = "m211_last_printer_name";
+const LAST_PRINTER_STORAGE_KEY = "printutilbrady_last_printer_name";
+const LEGACY_LAST_PRINTER_STORAGE_KEY = "m211_last_printer_name";
 
 // M211-supported cut option values from Brady Web SDK API documentation.
 export const CUT_OPTIONS = {
@@ -14,6 +16,81 @@ export const CUT_OPTIONS = {
   Never: 2,
   UsePrinterSettings: 4,
 };
+
+/**
+ * Classifies M211 BLE status/message strings cleanly (Brady SDK v3.3.4 leaves
+ * errorSeverity empty on M211 even when HeadOpen / SubstrateOut / InvalidMedia fires).
+ */
+export function classifyM211Status(statusRaw, messageRaw, errorSeverityRaw = "") {
+  const status = String(statusRaw || "");
+  const message = String(messageRaw || "");
+  const combined = `${status} ${message} ${errorSeverityRaw || ""}`;
+
+  if (/HeadOpenError/i.test(combined)) {
+    return {
+      cartridgeState: "cover-open",
+      errorCode: "HEAD_OPEN",
+      isError: true,
+      humanMessage: "Printer cover/latch is open. Close the cartridge latch before printing.",
+    };
+  }
+  if (/SubstrateOutError|SubstrateRemainingOut|no.?supply|out.?of.?supply/i.test(combined)) {
+    return {
+      cartridgeState: "missing",
+      errorCode: "SUBSTRATE_OUT",
+      isError: true,
+      humanMessage: "No cartridge detected or roll is empty. Install a valid M21 cartridge.",
+    };
+  }
+  if (/InvalidMedia|MediaIsInvalid|invalid.?supply/i.test(combined)) {
+    return {
+      cartridgeState: "invalid",
+      errorCode: "INVALID_MEDIA",
+      isError: true,
+      humanMessage: "Unrecognized or invalid cartridge reported by the M211 smart cell.",
+    };
+  }
+  if (/CutError/i.test(combined)) {
+    return {
+      cartridgeState: "error",
+      errorCode: "CUT_ERROR",
+      isError: true,
+      humanMessage: "M211 cutter jam or cut error. Open latch, clear tape path, and close.",
+    };
+  }
+  if (/SubstrateStall|LeadingEdge/i.test(combined)) {
+    return {
+      cartridgeState: "error",
+      errorCode: "FEED_ERROR",
+      isError: true,
+      humanMessage: "M211 tape feed/stall error. Check cartridge seating and tape exit slot.",
+    };
+  }
+  if (/LowPowerError|BatteryLow/i.test(combined)) {
+    return {
+      cartridgeState: "ready",
+      errorCode: "LOW_BATTERY",
+      isError: /Error/i.test(status) || /LowPowerError/i.test(combined),
+      isWarning: true,
+      humanMessage: "M211 battery is low. Connect USB-C power to avoid mid-job disconnects.",
+    };
+  }
+  if (/^error$/i.test(status.trim())) {
+    return {
+      cartridgeState: "error",
+      errorCode: "PRINTER_ERROR",
+      isError: true,
+      humanMessage: message || "M211 reported a printer error.",
+    };
+  }
+  return {
+    cartridgeState: "ready",
+    errorCode: "",
+    isError: false,
+    isWarning: /^warning$/i.test(status.trim()),
+    humanMessage: "",
+  };
+}
 
 export class M211Bridge {
   constructor(onChange) {
@@ -26,6 +103,7 @@ export class M211Bridge {
     this.lastActionMessage = "";
     this.lastActionLevel = "info";
     this.lastSupplyKey = "";
+    this.lastReadySupplyKey = "";
     this.wasConnected = false;
     this.intentionalDisconnect = false;
     this.connectionLost = false;
@@ -36,10 +114,12 @@ export class M211Bridge {
     try {
       // Pass false as second arg to opt out of SDK analytics telemetry.
       this.sdk = new BradySdk((changedProps) => {
-        const snap = this.getSnapshot();
+        const props = Array.isArray(changedProps) ? changedProps : [];
+        const snap = this.getSnapshot(props);
         this._handleConnectivityTransition(snap);
-        this._checkSupplyAcknowledgement(snap);
-        this.onChange(this.getSnapshot(), changedProps || []);
+        const swapped = this._checkSupplyAcknowledgement(snap);
+        const emitted = swapped ? [...props, "cartridgeSwapped"] : props;
+        this.onChange(this.getSnapshot(emitted), emitted);
       }, false);
 
       // Watchdog catches silent Bluetooth drops (power off, out of range, sleep)
@@ -51,10 +131,10 @@ export class M211Bridge {
           if (this.wasConnected && !nowConnected && !this.intentionalDisconnect) {
             this._markConnectionLost();
           } else if (!this.wasConnected && nowConnected) {
-            const snap = this.getSnapshot();
+            const snap = this.getSnapshot(["reconnected"]);
             this._handleConnectivityTransition(snap);
-            this._checkSupplyAcknowledgement(snap);
-            this.onChange(this.getSnapshot(), ["reconnected"]);
+            const swapped = this._checkSupplyAcknowledgement(snap);
+            this.onChange(this.getSnapshot(), swapped ? ["reconnected", "cartridgeSwapped"] : ["reconnected"]);
           }
         }, 2000);
       }
@@ -65,7 +145,14 @@ export class M211Bridge {
 
   getLastPrinterName() {
     try {
-      return localStorage.getItem(LAST_PRINTER_STORAGE_KEY) || "";
+      const current = localStorage.getItem(LAST_PRINTER_STORAGE_KEY);
+      if (current) return current;
+      const legacy = localStorage.getItem(LEGACY_LAST_PRINTER_STORAGE_KEY);
+      if (legacy) {
+        localStorage.setItem(LAST_PRINTER_STORAGE_KEY, legacy);
+        return legacy;
+      }
+      return "";
     } catch {
       return "";
     }
@@ -122,8 +209,19 @@ export class M211Bridge {
   _checkSupplyAcknowledgement(snap) {
     if (!snap.connected) {
       this.lastSupplyKey = "";
-      return;
+      this.lastReadySupplyKey = "";
+      return false;
     }
+
+    // Do not acknowledge stale supply fields while cover is open or cartridge is removed/invalid.
+    if (snap.cartridgeState !== "ready") {
+      if (snap.humanError && snap.humanError !== this.lastActionMessage) {
+        this.lastActionMessage = snap.humanError;
+        this.lastActionLevel = "warning";
+      }
+      return false;
+    }
+
     const hasSupply = Boolean(
       snap.supplyName ||
         snap.supplyYNumber ||
@@ -131,19 +229,22 @@ export class M211Bridge {
         snap.supplyWidth > 0 ||
         snap.supplyHeight > 0
     );
-    if (!hasSupply) return;
+    if (!hasSupply) return false;
+
     const key = [
       snap.supplyName,
       snap.supplyYNumber,
-      snap.supplyDimensions,
-      snap.supplyWidth,
-      snap.supplyHeight,
-      snap.mediaIsDieCut,
-      snap.isSupplyValid,
+      Number(snap.supplyWidth || 0).toFixed(3),
+      Number(snap.supplyHeight || 0).toFixed(3),
+      snap.mediaIsDieCut ? "DIE" : "CONT",
     ].join("|");
-    if (key === this.lastSupplyKey) return;
+
+    if (key === this.lastSupplyKey) return false;
+    const prevReady = this.lastReadySupplyKey;
+    const isMidSessionSwap = Boolean(prevReady && prevReady !== key);
     this.lastSupplyKey = key;
-    this._reportTelemetry(snap);
+    this.lastReadySupplyKey = key;
+    this._reportTelemetry(snap, isMidSessionSwap ? { event: "cartridgeSwapped" } : {});
 
     const name = snap.supplyName || snap.supplyYNumber || "M211 Cartridge";
     const dims =
@@ -156,16 +257,12 @@ export class M211Bridge {
         ? ` · ${snap.supplyRemainingPercentage}% left`
         : "";
     const kind = snap.mediaIsDieCut ? "Die-Cut" : "Continuous";
-    const statusErr = /no.?supply|invalid.?supply|missing/i.test(
-      `${snap.status} ${snap.message} ${snap.errorSeverity}`
-    );
-    if (statusErr) {
-      this.lastActionMessage = `Cartridge warning: ${name} reported invalid or missing.`;
-      this.lastActionLevel = "warning";
-    } else {
-      this.lastActionMessage = `Cartridge acknowledged: ${name}${dims ? ` (${dims} ${kind})` : ` (${kind})`}${rem}`;
-      this.lastActionLevel = "success";
-    }
+
+    this.lastActionMessage = isMidSessionSwap
+      ? `Cartridge swapped: ${name}${dims ? ` (${dims} ${kind})` : ` (${kind})`}${rem}`
+      : `Cartridge acknowledged: ${name}${dims ? ` (${dims} ${kind})` : ` (${kind})`}${rem}`;
+    this.lastActionLevel = isMidSessionSwap ? "warning" : "success";
+    return isMidSessionSwap;
   }
 
   getSavedOwnershipId() {
@@ -195,9 +292,57 @@ export class M211Bridge {
     }
   }
 
-  getSnapshot() {
+  async parsePdfToImages(file) {
+    if (!this.sdk || typeof this.sdk.parsePdfToImages !== "function") {
+      throw new Error("PDF rasterizer is unavailable in the loaded Brady SDK.");
+    }
+    return this.sdk.parsePdfToImages(file);
+  }
+
+  getSnapshot(changedProps = []) {
     const sdk = this.sdk;
     const connected = Boolean(sdk && sdk.isConnected && sdk.isConnected());
+    const status = connected
+      ? sdk.status || "Connected"
+      : this.connectionLost
+        ? "Connection Lost"
+        : "Disconnected";
+    const message = connected ? sdk.message || "" : "";
+    const errorSeverity = connected ? sdk.errorSeverity || "" : "";
+    const classified = connected
+      ? classifyM211Status(status, message, errorSeverity)
+      : {
+          cartridgeState: "disconnected",
+          errorCode: "",
+          isError: false,
+          isWarning: false,
+          humanMessage: "",
+        };
+
+    const supplyWidth = connected ? Number(sdk.supplyWidth) || 0 : 0;
+    const supplyHeight = connected ? Number(sdk.supplyHeight) || 0 : 0;
+    let supplyName = connected ? sdk.supplyName || "" : "";
+
+    // Guard against Brady SDK v3.3.4 bug: inserting an unlisted cartridge updates supplyWidth/Height
+    // while leaving the old supplyName stale from the previous known cartridge.
+    if (connected && supplyName && supplyWidth > 0) {
+      const known = findPresetBySupplyName(supplyName);
+      if (known && Math.abs(known.tapeHeightIn - supplyWidth) > 0.14) {
+        supplyName = `M21 Custom (${supplyWidth.toFixed(2)}"${sdk.mediaIsDieCut && supplyHeight > 0 ? ` × ${supplyHeight.toFixed(2)}"` : ""})`;
+      }
+    }
+
+    const rawDetected = connected
+      ? Boolean(
+          supplyName ||
+            sdk.supplyYNumber ||
+            sdk.supplyDimensions ||
+            supplyWidth > 0 ||
+            supplyHeight > 0
+        )
+      : false;
+    const cartridgeDetected = rawDetected && classified.cartridgeState !== "missing";
+
     return {
       sdkReady: Boolean(sdk),
       initError: this.initError,
@@ -209,11 +354,12 @@ export class M211Bridge {
       printing: this.printing,
       cancelRequested: this.cancelRequested,
       ownershipIdSaved: Boolean(this.getSavedOwnershipId()),
-      status: connected
-        ? sdk.status || "Connected"
-        : this.connectionLost
-          ? "Connection Lost"
-          : "Disconnected",
+      status,
+      cartridgeState: classified.cartridgeState,
+      errorCode: classified.errorCode,
+      hasPrinterError: classified.isError,
+      hasPrinterWarning: Boolean(classified.isWarning),
+      humanError: classified.humanMessage,
       printerName: connected ? sdk.printerName || "Brady M211" : "",
       printerModel: connected ? sdk.printerModel || "M211" : "",
       firmwareVersionNumber: connected
@@ -228,26 +374,17 @@ export class M211Bridge {
       autoShutoffTimeInMinutes: connected
         ? sdk.autoShutoffTimeInMinutes ?? null
         : null,
-      supplyName: connected ? sdk.supplyName || "" : "",
+      supplyName,
       supplyYNumber: connected ? sdk.supplyYNumber || "" : "",
       supplyRemainingPercentage: connected
         ? normalizePercentage(sdk.supplyRemainingPercentage)
         : null,
-      // On M211, SDK v3.3.4 leaves isSupplyValid false even when a genuine cartridge is loaded;
-      // derive validity from whether a real cartridge is detected and no supply error is active.
       isSupplyValid: connected
-        ? Boolean(
-            sdk.supplyName ||
-              sdk.supplyYNumber ||
-              Number(sdk.supplyWidth) > 0
-          ) &&
-          !/no.?supply|invalid.?supply|missing/i.test(
-            `${sdk.status || ""} ${sdk.message || ""}`
-          )
+        ? cartridgeDetected && classified.cartridgeState === "ready"
         : true,
       supplyDimensions: connected ? sdk.supplyDimensions || "" : "",
-      supplyWidth: connected ? Number(sdk.supplyWidth) || 0 : 0,
-      supplyHeight: connected ? Number(sdk.supplyHeight) || 0 : 0,
+      supplyWidth,
+      supplyHeight,
       zoneDimensions: connected ? sdk.zoneDimensions || null : null,
       mediaIsDieCut: connected ? Boolean(sdk.mediaIsDieCut) : false,
       dotsPerInch: connected ? Number(sdk.dotsPerInch) || 203 : 203,
@@ -256,19 +393,21 @@ export class M211Bridge {
       supplyIsDirectThermal: connected ? Boolean(sdk.supplyIsDirectThermal) : false,
       leftOffset: connected ? sdk.leftOffset ?? null : null,
       verticalOffset: connected ? sdk.verticalOffset ?? null : null,
-      cartridgeDetected: connected
-        ? Boolean(
-            sdk.supplyName ||
-              sdk.supplyYNumber ||
-              sdk.supplyDimensions ||
-              Number(sdk.supplyWidth) > 0 ||
-              Number(sdk.supplyHeight) > 0
-          )
-        : false,
+      cartridgeDetected,
+      supplyKey: connected && cartridgeDetected
+        ? [
+            supplyName,
+            sdk.supplyYNumber || "",
+            supplyWidth.toFixed(3),
+            supplyHeight.toFixed(3),
+            sdk.mediaIsDieCut ? "DIE" : "CONT",
+          ].join("|")
+        : "",
       messageTitle: connected ? sdk.messageTitle || "" : "",
-      message: connected ? sdk.message || "" : "",
+      message,
       messageRemedy: connected ? sdk.messageRemedy || "" : "",
-      errorSeverity: connected ? sdk.errorSeverity || "" : "",
+      errorSeverity,
+      changedProps,
       lastActionMessage: this.lastActionMessage,
       lastActionLevel: this.lastActionLevel,
     };
@@ -277,7 +416,7 @@ export class M211Bridge {
   _setFeedback(message, level = "info") {
     this.lastActionMessage = message;
     this.lastActionLevel = level;
-    this.onChange(this.getSnapshot(), ["actionFeedback"]);
+    this.onChange(this.getSnapshot(["actionFeedback"]), ["actionFeedback"]);
   }
 
   async connect({ isAutoRetry = false, maxAttempts = 1 } = {}) {
@@ -290,7 +429,7 @@ export class M211Bridge {
     const supported = await this.isBluetoothSupported();
     if (!supported) {
       const msg =
-        "Web Bluetooth is not enabled in this browser. Launch via m211-labels (Chromium with Web Bluetooth enabled) or enable chrome://flags/#enable-experimental-web-platform-features.";
+        "Web Bluetooth is not enabled in this browser. Launch via PrintUtilBrady (Chromium/Chrome/Edge with Web Bluetooth enabled) or enable chrome://flags/#enable-experimental-web-platform-features.";
       this._setFeedback(msg, "error");
       return { ok: false, error: msg };
     }
@@ -311,7 +450,6 @@ export class M211Bridge {
         let connected = false;
         let thrownErr = "";
         try {
-          // Installed SDK v3.3.4 reads/writes localStorage.ownershipID internally and returns boolean.
           connected = Boolean(await this.sdk.showDiscoveredBleDevices());
         } catch (err) {
           thrownErr = err?.message || String(err);
@@ -324,17 +462,18 @@ export class M211Bridge {
           if (this.sdk.printerName) {
             this.saveLastPrinterName(this.sdk.printerName);
           }
-          const snap = this.getSnapshot();
+          const snap = this.getSnapshot(["connected"]);
           this._reportTelemetry(snap, { event: "connected" });
           this.lastSupplyKey = "";
+          this.lastReadySupplyKey = "";
           this._checkSupplyAcknowledgement(snap);
           if (!snap.cartridgeDetected) {
             this._setFeedback(
-              `Connected to ${this.sdk.printerName || "Brady M211"} — reading cartridge…`,
+              `Connected to ${this.sdk.printerName || "Brady M211"} - reading cartridge…`,
               "success"
             );
           } else {
-            this.onChange(this.getSnapshot(), ["connected", "supply"]);
+            this.onChange(this.getSnapshot(["connected", "supply"]), ["connected", "supply"]);
           }
           return { ok: true, snapshot: this.getSnapshot() };
         }
@@ -347,7 +486,7 @@ export class M211Bridge {
           this.pendingReconnect = true;
           const label = this.lastPrinterName || "Brady M211";
           this._setFeedback(
-            `Remembered ${label} — click Reconnect (browser requires a click to open Bluetooth).`,
+            `Remembered ${label} - click Reconnect (browser requires a click to open Bluetooth).`,
             "info"
           );
           return { ok: false, needsGesture: true, error: rawErr };
@@ -368,7 +507,7 @@ export class M211Bridge {
       this.busy = false;
       this.intentionalDisconnect = false;
       this.wasConnected = Boolean(this.sdk?.isConnected?.());
-      this.onChange(this.getSnapshot(), ["busy"]);
+      this.onChange(this.getSnapshot(["busy"]), ["busy"]);
     }
   }
 
@@ -390,11 +529,12 @@ export class M211Bridge {
     this.intentionalDisconnect = true;
     this._setFeedback("Disconnecting from printer…", "info");
     try {
-      // Brady Web SDK disconnect() releases GATT and clears SDK ownershipID.
       const ok = await this.sdk.disconnect();
       this.wasConnected = false;
       this.connectionLost = false;
       this.pendingReconnect = false;
+      this.lastSupplyKey = "";
+      this.lastReadySupplyKey = "";
       this._setFeedback(
         ok ? "Disconnected from Brady M211." : "Disconnect did not confirm cleanly.",
         ok ? "info" : "warning"
@@ -408,7 +548,7 @@ export class M211Bridge {
       this.busy = false;
       this.intentionalDisconnect = false;
       this.wasConnected = Boolean(this.sdk?.isConnected?.());
-      this.onChange(this.getSnapshot(), ["busy"]);
+      this.onChange(this.getSnapshot(["busy"]), ["busy"]);
     }
   }
 
@@ -431,7 +571,7 @@ export class M211Bridge {
       this.busy = false;
       this.intentionalDisconnect = false;
       this.wasConnected = Boolean(this.sdk?.isConnected?.());
-      this.onChange(this.getSnapshot(), ["busy"]);
+      this.onChange(this.getSnapshot(["busy"]), ["busy"]);
     }
   }
 
@@ -454,7 +594,7 @@ export class M211Bridge {
       this.busy = false;
       this.intentionalDisconnect = false;
       this.wasConnected = Boolean(this.sdk?.isConnected?.());
-      this.onChange(this.getSnapshot(), ["busy"]);
+      this.onChange(this.getSnapshot(["busy"]), ["busy"]);
     }
   }
 
@@ -481,7 +621,7 @@ export class M211Bridge {
       this.busy = false;
       this.intentionalDisconnect = false;
       this.wasConnected = Boolean(this.sdk?.isConnected?.());
-      this.onChange(this.getSnapshot(), ["busy"]);
+      this.onChange(this.getSnapshot(["busy"]), ["busy"]);
     }
   }
 
@@ -520,30 +660,43 @@ export class M211Bridge {
       : 0;
     const checkBeforeEach =
       typeof options.checkBeforeEach === "function" ? options.checkBeforeEach : null;
+    const maxSteps =
+      Number(options.maxSteps) > 0 ? Math.round(Number(options.maxSteps)) : Infinity;
 
-    // Expand the job into an explicit ordered sequence of single-label print steps
-    // so Stop Print, low-tape guard, and connection-loss checks run between EVERY label.
-    const printSteps = [];
-    if (collate) {
-      for (let c = 0; c < copies; c++) {
-        for (let i = 0; i < imageElements.length; i++) {
-          printSteps.push({ img: imageElements[i], itemIndex: i, copyIndex: c });
-        }
-      }
+    let allSteps;
+    if (Array.isArray(options.steps) && options.steps.length > 0) {
+      allSteps = options.steps.map((s) => ({
+        img: s.img,
+        itemIndex: s.itemIndex,
+        copyIndex: s.copyIndex ?? 0,
+        widthIn: s.widthIn ?? 0,
+      }));
     } else {
-      for (let i = 0; i < imageElements.length; i++) {
+      allSteps = [];
+      if (collate) {
         for (let c = 0; c < copies; c++) {
-          printSteps.push({ img: imageElements[i], itemIndex: i, copyIndex: c });
+          for (let i = 0; i < imageElements.length; i++) {
+            allSteps.push({ img: imageElements[i], itemIndex: i, copyIndex: c, widthIn: 0 });
+          }
+        }
+      } else {
+        for (let i = 0; i < imageElements.length; i++) {
+          for (let c = 0; c < copies; c++) {
+            allSteps.push({ img: imageElements[i], itemIndex: i, copyIndex: c, widthIn: 0 });
+          }
         }
       }
     }
+    const printSteps = Number.isFinite(maxSteps) ? allSteps.slice(0, maxSteps) : allSteps;
 
     this.busy = true;
     this.printing = true;
     this.cancelRequested = false;
-    this.onChange(this.getSnapshot(), ["busy", "printing"]);
+    this.onChange(this.getSnapshot(["busy", "printing"]), ["busy", "printing"]);
 
     let printedSteps = 0;
+    const acknowledgedSteps = [];
+    const uncertainSteps = [];
     const itemPrintedCounts = new Map();
     const getCompletedItemIndices = () => {
       const done = [];
@@ -568,62 +721,12 @@ export class M211Bridge {
     try {
       const totalSteps = printSteps.length;
 
-      // Save-tape batch modes ("Never" / "EndOfJob"): use native BradySdk.printBitmaps()
-      // so the M211 chains labels tightly with zero extra leader/tail waste between labels.
-      const useNativeChainBatch =
-        (cutKey === "Never" || cutKey === "EndOfJob") && totalSteps > 1;
-
-      if (useNativeChainBatch) {
-        const chainImages = printSteps.map((s) => s.img);
-        this.sdk.setCopies(1);
-        this.sdk.setCollate(false);
-        this.sdk.setCutOption(cutCode);
-        this._setFeedback(
-          `Chain-printing ${totalSteps} labels (${cutKey === "Never" ? "no tail feed" : "cut once at end"})…`,
-          "info"
-        );
-        this._reportTelemetry(this.getSnapshot(), {
-          event: "printBitmapsChain",
-          count: totalSteps,
-          imgWidth: chainImages[0]?.naturalWidth || chainImages[0]?.width || 0,
-          imgHeight: chainImages[0]?.naturalHeight || chainImages[0]?.height || 0,
-          xOffset,
-          yOffset,
-          cutKey,
-        });
-        const ok = await this.sdk.printBitmaps(chainImages, xOffset, yOffset);
-        if (!ok && !this.sdk.isConnected()) {
-          this._markConnectionLost();
-          return { ok: false, printedCount: 0, totalSteps, copies, completedItemIndices: [], reason: "connection-lost" };
-        }
-        if (ok) {
-          for (const step of printSteps) {
-            itemPrintedCounts.set(step.itemIndex, (itemPrintedCounts.get(step.itemIndex) || 0) + 1);
-          }
-          printedSteps = totalSteps;
-        }
-        this._setFeedback(
-          ok
-            ? `Printed ${totalSteps} labels in tape-saving chain mode.`
-            : "Chain print job failed. Check printer status and cartridge.",
-          ok ? "success" : "error"
-        );
-        return {
-          ok: Boolean(ok),
-          printedCount: printedSteps,
-          totalSteps,
-          copies,
-          completedItemIndices: getCompletedItemIndices(),
-          reason: ok ? undefined : "printer-error",
-        };
-      }
-
-      // For "EndOfLabel" multi-label jobs, send native printBitmaps() in 2-label chunks
-      // (1 cable pair per call) so M211 cuts cleanly between every label with minimum job
-      // leader waste while still allowing Stop Print and Low-Tape Stop between pairs.
+      // Always execute in bounded 2-label chunks whenever live guards or Stop Print are active,
+      // using CUT_OPTIONS.Never for intermediate EndOfJob/Never chunks + a single final cut for EndOfJob.
+      // This guarantees live low-tape guards, cartridge-swap detection, and Esc Stop work in ALL cut modes!
       const stepCutCode =
         cutKey === "EndOfJob" ? CUT_OPTIONS.Never : cutCode;
-      const chunkSize = cutKey === "EndOfLabel" && totalSteps >= 2 ? 2 : 1;
+      const chunkSize = totalSteps >= 2 ? 2 : 1;
 
       this.sdk.setCopies(1);
       this.sdk.setCollate(false);
@@ -642,6 +745,8 @@ export class M211Bridge {
             printedCount: printedSteps,
             totalSteps,
             copies,
+            acknowledgedSteps,
+            uncertainSteps,
             completedItemIndices: getCompletedItemIndices(),
             cutFailed: cutRes.attempted && !cutRes.ok,
             reason: "canceled",
@@ -655,6 +760,8 @@ export class M211Bridge {
             printedCount: printedSteps,
             totalSteps,
             copies,
+            acknowledgedSteps,
+            uncertainSteps,
             completedItemIndices: getCompletedItemIndices(),
             reason: "connection-lost",
           };
@@ -662,19 +769,22 @@ export class M211Bridge {
 
         const chunk = printSteps.slice(stepIdx, stepIdx + chunkSize);
         if (checkBeforeEach) {
-          const guard = checkBeforeEach(this.getSnapshot(), chunk[0].itemIndex, totalSteps, stepIdx);
+          const guard = checkBeforeEach(this.getSnapshot(), chunk, totalSteps, stepIdx);
           if (guard?.stop) {
             const cutRes = await finalizeEndOfJobCut();
             const cutNote = cutRes.attempted && !cutRes.ok ? " (Final tape cut also failed.)" : "";
-            this._setFeedback(`${guard.message}${cutNote}`, "error");
+            this._setFeedback(`${guard.message}${cutNote}`, "warning");
             return {
               ok: false,
               printedCount: printedSteps,
               totalSteps,
               copies,
+              acknowledgedSteps,
+              uncertainSteps,
               completedItemIndices: getCompletedItemIndices(),
               cutFailed: cutRes.attempted && !cutRes.ok,
               reason: guard.reason || "low-tape",
+              guardMessage: guard.message,
             };
           }
         }
@@ -682,7 +792,7 @@ export class M211Bridge {
         const chunkEnd = Math.min(totalSteps, stepIdx + chunk.length);
         this._setFeedback(
           chunk.length > 1
-            ? `Printing labels ${stepIdx + 1}–${chunkEnd} of ${totalSteps}…`
+            ? `Printing labels ${stepIdx + 1}-${chunkEnd} of ${totalSteps}…`
             : `Printing label ${stepIdx + 1} of ${totalSteps}…`,
           "info"
         );
@@ -696,11 +806,24 @@ export class M211Bridge {
           yOffset,
           cutKey,
         });
+        const t0 = Date.now();
         const ok =
           chunk.length > 1
             ? await this.sdk.printBitmaps(chunk.map((c) => c.img), xOffset, yOffset)
             : await this.sdk.printBitmap(chunk[0].img, xOffset, yOffset);
+        this._reportTelemetry(this.getSnapshot(), {
+          event: "printResult",
+          ok: Boolean(ok),
+          durationMs: Date.now() - t0,
+          count: chunk.length,
+          xOffset,
+          yOffset,
+          cutKey,
+        });
         if (!ok) {
+          for (const step of chunk) {
+            uncertainSteps.push({ itemIndex: step.itemIndex, copyIndex: step.copyIndex });
+          }
           if (!this.sdk.isConnected()) {
             this._markConnectionLost();
             return {
@@ -708,6 +831,8 @@ export class M211Bridge {
               printedCount: printedSteps,
               totalSteps,
               copies,
+              acknowledgedSteps,
+              uncertainSteps,
               completedItemIndices: getCompletedItemIndices(),
               reason: "connection-lost",
             };
@@ -715,7 +840,7 @@ export class M211Bridge {
           const cutRes = await finalizeEndOfJobCut();
           const cutNote = cutRes.attempted && !cutRes.ok ? " Final cut also failed." : "";
           this._setFeedback(
-            `Print stopped at label ${stepIdx + 1} of ${totalSteps}. Check printer status and cartridge.${cutNote}`,
+            `Print stopped at label ${stepIdx + 1} of ${totalSteps}. Check printer status and cartridge (last ${chunk.length} label${chunk.length === 1 ? "" : "s"} outcome uncertain).${cutNote}`,
             "error"
           );
           return {
@@ -723,6 +848,8 @@ export class M211Bridge {
             printedCount: printedSteps,
             totalSteps,
             copies,
+            acknowledgedSteps,
+            uncertainSteps,
             completedItemIndices: getCompletedItemIndices(),
             cutFailed: cutRes.attempted && !cutRes.ok,
             reason: "printer-error",
@@ -731,6 +858,7 @@ export class M211Bridge {
 
         for (const step of chunk) {
           printedSteps++;
+          acknowledgedSteps.push({ itemIndex: step.itemIndex, copyIndex: step.copyIndex });
           itemPrintedCounts.set(
             step.itemIndex,
             (itemPrintedCounts.get(step.itemIndex) || 0) + 1
@@ -749,6 +877,8 @@ export class M211Bridge {
           printedCount: printedSteps,
           totalSteps,
           copies,
+          acknowledgedSteps,
+          uncertainSteps,
           completedItemIndices: getCompletedItemIndices(),
           cutFailed: true,
           reason: "cut-failed",
@@ -764,7 +894,11 @@ export class M211Bridge {
         printedCount: printedSteps,
         totalSteps,
         copies,
+        acknowledgedSteps,
+        uncertainSteps,
         completedItemIndices: getCompletedItemIndices(),
+        partialOverride: Number.isFinite(maxSteps) && allSteps.length > printSteps.length,
+        remainingAfterCap: Math.max(0, allSteps.length - printSteps.length),
       };
     } catch (err) {
       if (!this.sdk?.isConnected()) {
@@ -774,6 +908,8 @@ export class M211Bridge {
           printedCount: printedSteps,
           totalSteps: printSteps.length,
           copies,
+          acknowledgedSteps,
+          uncertainSteps,
           completedItemIndices: getCompletedItemIndices(),
           reason: "connection-lost",
         };
@@ -784,6 +920,8 @@ export class M211Bridge {
         printedCount: printedSteps,
         totalSteps: printSteps.length,
         copies,
+        acknowledgedSteps,
+        uncertainSteps,
         completedItemIndices: getCompletedItemIndices(),
         reason: "exception",
       };
@@ -791,7 +929,7 @@ export class M211Bridge {
       this.busy = false;
       this.printing = false;
       this.cancelRequested = false;
-      this.onChange(this.getSnapshot(), ["busy", "printing"]);
+      this.onChange(this.getSnapshot(["busy", "printing"]), ["busy", "printing"]);
     }
   }
 }

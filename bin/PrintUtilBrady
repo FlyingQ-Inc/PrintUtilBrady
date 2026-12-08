@@ -1,0 +1,113 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+APP_DIR="$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)"
+HOST="${PRINTUTILBRADY_HOST:-${M211_HOST:-127.0.0.1}}"
+PORT="${PRINTUTILBRADY_PORT:-${M211_PORT:-41211}}"
+URL="http://${HOST}:${PORT}"
+STATE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/PrintUtilBrady"
+LEGACY_STATE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/m211-labels"
+LOG_FILE="${STATE_DIR}/server.log"
+PID_FILE="${STATE_DIR}/server.pid"
+PROFILE_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/PrintUtilBrady-chromium"
+LEGACY_PROFILE_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/m211-labels-chromium"
+
+mkdir -p "$STATE_DIR"
+
+health_app_name() {
+  local body
+  body="$(curl -fsS --max-time 1 "${URL}/api/health" 2>/dev/null || true)"
+  [[ -n "$body" ]] || return 1
+  node -e 'const d=JSON.parse(process.argv[1]); if (d && d.ok === true && typeof d.app === "string") process.stdout.write(d.app); else process.exit(1);' "$body" 2>/dev/null
+}
+
+server_healthy() {
+  local body
+  body="$(curl -fsS --max-time 1 "${URL}/api/health" 2>/dev/null || true)"
+  [[ -n "$body" ]] && node -e 'const d=JSON.parse(process.argv[1]); process.exit(d && d.ok === true && d.app === "PrintUtilBrady" && d.sdkReady === true ? 0 : 1)' "$body" 2>/dev/null
+}
+
+# Serialize server startup and one-time profile migration across concurrent launcher invocations.
+exec 9>"${STATE_DIR}/launcher.lock"
+flock 9
+
+# If a pre-upgrade m211-labels server still owns the default port, stop that verified PID cleanly.
+CURRENT_APP="$(health_app_name || true)"
+if [[ "$CURRENT_APP" == "m211-labels" && -f "${LEGACY_STATE_DIR}/server.pid" ]]; then
+  OLD_PID="$(tr -dc '0-9' < "${LEGACY_STATE_DIR}/server.pid" || true)"
+  if [[ -n "$OLD_PID" ]] && kill -0 "$OLD_PID" 2>/dev/null; then
+    if ps -p "$OLD_PID" -o args= 2>/dev/null | grep -q 'server\.mjs'; then
+      kill "$OLD_PID" 2>/dev/null || true
+      for _ in $(seq 1 20); do
+        kill -0 "$OLD_PID" 2>/dev/null || break
+        sleep 0.1
+      done
+    fi
+  fi
+fi
+
+if ! server_healthy; then
+  nohup node "${APP_DIR}/server.mjs" >>"${LOG_FILE}" 2>&1 &
+  NEW_PID=$!
+  READY=0
+  for _ in $(seq 1 40); do
+    if server_healthy; then
+      READY=1
+      break
+    fi
+    if ! kill -0 "$NEW_PID" 2>/dev/null; then
+      break
+    fi
+    sleep 0.1
+  done
+  if [[ "$READY" -eq 1 && -n "$NEW_PID" ]] && kill -0 "$NEW_PID" 2>/dev/null; then
+    echo "$NEW_PID" >"${PID_FILE}"
+  fi
+fi
+
+# One-time serialized Chromium profile copy (skipping transient Singleton lock files).
+if [[ ! -d "$PROFILE_DIR" && -d "$LEGACY_PROFILE_DIR" ]]; then
+  TMP_PROFILE="${PROFILE_DIR}.migrating.$$"
+  mkdir -p "$TMP_PROFILE"
+  (cd "$LEGACY_PROFILE_DIR" && tar --exclude='Singleton*' --exclude='*.lock' -cf - .) | (cd "$TMP_PROFILE" && tar -xf -) || true
+  mv "$TMP_PROFILE" "$PROFILE_DIR"
+fi
+mkdir -p "$PROFILE_DIR"
+
+flock -u 9
+
+if ! server_healthy; then
+  CURRENT_APP="$(health_app_name || true)"
+  if [[ "$CURRENT_APP" == "m211-labels" ]]; then
+    echo "PrintUtilBrady: legacy m211-labels server is still running on ${URL}. Stop it and re-run PrintUtilBrady." >&2
+  else
+    echo "PrintUtilBrady: local server failed to start or another service occupies ${URL} (see ${LOG_FILE})" >&2
+  fi
+  exit 1
+fi
+
+if [[ "${1:-}" == "--server-only" ]]; then
+  echo "PrintUtilBrady server running at ${URL}"
+  exit 0
+fi
+
+BROWSER=""
+if command -v chromium >/dev/null 2>&1; then
+  BROWSER="chromium"
+elif command -v google-chrome-stable >/dev/null 2>&1; then
+  BROWSER="google-chrome-stable"
+elif command -v google-chrome >/dev/null 2>&1; then
+  BROWSER="google-chrome"
+else
+  echo "PrintUtilBrady: Chromium or Google Chrome is required for Web Bluetooth." >&2
+  exit 1
+fi
+
+setsid -f "$BROWSER" \
+  --user-data-dir="$PROFILE_DIR" \
+  --app="${URL}" \
+  --class="PrintUtilBrady" \
+  --window-size=1400,880 \
+  --enable-features=WebBluetooth,WebBluetoothNewPermissionsBackend \
+  --enable-experimental-web-platform-features \
+  >/dev/null 2>&1 </dev/null

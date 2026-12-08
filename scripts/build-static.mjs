@@ -34,6 +34,7 @@ async function main() {
   const sdkRoot = path.join(ROOT, "node_modules", "@bradycorporation", "brady-web-sdk");
   const sdkDist = path.join(sdkRoot, "dist");
   const xlsxRoot = path.join(ROOT, "node_modules", "read-excel-file");
+  const bwipRoot = path.join(ROOT, "node_modules", "bwip-js");
 
   await fs.rm(outDir, { recursive: true, force: true });
   await copyTree(publicDir, outDir);
@@ -41,10 +42,10 @@ async function main() {
   // Mark static bundle explicitly so local static previews also run in static mode.
   const indexPath = path.join(outDir, "index.html");
   let indexHtml = await fs.readFile(indexPath, "utf8");
-  if (!indexHtml.includes('name="m211-runtime"')) {
+  if (!indexHtml.includes('name="printutilbrady-runtime"')) {
     indexHtml = indexHtml.replace(
       /(<meta\s+name="viewport"[^>]*>)/i,
-      '$1\n  <meta name="m211-runtime" content="static" />'
+      '$1\n  <meta name="printutilbrady-runtime" content="static" />'
     );
     await fs.writeFile(indexPath, indexHtml, "utf8");
   }
@@ -60,7 +61,14 @@ async function main() {
     '$1disabled$2'
   );
   await fs.writeFile(path.join(sdkOut, "bundle.js"), sdkBundle, "utf8");
-  for (const file of ["bundle.js.LICENSE.txt", "brady_printing_core_web.wasm"]) {
+  for (const file of [
+    "bundle.js.LICENSE.txt",
+    "brady_printing_core_web.wasm",
+    "pdf.mjs",
+    "pdf.mjs.LICENSE.txt",
+    "pdf.worker.min.mjs",
+    "pdf.worker.min.mjs.LICENSE.txt",
+  ]) {
     await fs.copyFile(path.join(sdkDist, file), path.join(sdkOut, file));
   }
   await fs.copyFile(path.join(sdkRoot, "LICENSE.md"), path.join(sdkOut, "LICENSE.md"));
@@ -76,8 +84,16 @@ async function main() {
     path.join(xlsxRoot, "LICENSE"),
     path.join(vendorOut, "read-excel-file.LICENSE.txt")
   );
+  await fs.copyFile(
+    path.join(bwipRoot, "dist", "bwip-js-min.js"),
+    path.join(vendorOut, "bwip-js-min.js")
+  );
+  await fs.copyFile(
+    path.join(bwipRoot, "LICENSE"),
+    path.join(vendorOut, "bwip-js.LICENSE.txt")
+  );
 
-  console.log(`Built static Brady M211 Labels bundle -> ${outDir}`);
+  console.log(`Built static PrintUtilBrady bundle -> ${outDir}`);
 }
 
 main().catch((err) => {

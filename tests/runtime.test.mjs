@@ -58,8 +58,19 @@ test("static mode templates persist, deduplicate by name, delete, and survive co
   assert.equal(afterDel.length, 1);
 
   // Corrupt JSON degrades gracefully to empty list
-  storage.setItem("m211_labels_templates_v1", "{bad json");
+  storage.setItem("printutilbrady_templates_v1", "{bad json");
   assert.deepEqual(await fetchTemplates({ staticMode: true, storage }), []);
+
+  // Legacy m211_labels_templates_v1 migrates automatically when new key is absent
+  const legacyStorage = createMemoryStorage();
+  legacyStorage.setItem(
+    "m211_labels_templates_v1",
+    JSON.stringify([{ id: "legacy_1", name: "Old Template", mode: "text", state: { mode: "text" } }])
+  );
+  const migrated = await fetchTemplates({ staticMode: true, storage: legacyStorage });
+  assert.equal(migrated.length, 1);
+  assert.equal(migrated[0].name, "Old Template");
+  assert.ok(legacyStorage.getItem("printutilbrady_templates_v1"));
 });
 
 test("convertWorkbookSheetsToCsv escapes quotes, formats dates, strips blank rows, and enforces limits", () => {

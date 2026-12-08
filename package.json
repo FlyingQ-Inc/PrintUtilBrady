@@ -1,7 +1,7 @@
 {
-  "name": "m211-labels",
-  "version": "1.0.0",
-  "description": "Desktop label studio for the Brady M211 Bluetooth label printer powered by the official Brady Web SDK.",
+  "name": "printutilbrady",
+  "version": "2.0.0",
+  "description": "PrintUtilBrady - desktop and web Bluetooth label studio for Brady M211 printers with .BWS/OneDrive import, barcodes, cartridge-swap protection, and dark earth-tone UI.",
   "type": "module",
   "private": true,
   "scripts": {
@@ -11,6 +11,7 @@
   },
   "dependencies": {
     "@bradycorporation/brady-web-sdk": "^3.3.4",
+    "bwip-js": "^4.11.4",
     "read-excel-file": "^9.3.24"
   }
 }

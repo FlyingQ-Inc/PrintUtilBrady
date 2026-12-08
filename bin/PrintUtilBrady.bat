@@ -2,13 +2,15 @@
 setlocal enabledelayedexpansion
 
 set "APP_DIR=%~dp0.."
-if "%M211_HOST%"=="" set "M211_HOST=127.0.0.1"
-if "%M211_PORT%"=="" set "M211_PORT=41211"
-set "URL=http://%M211_HOST%:%M211_PORT%"
+if "%PRINTUTILBRADY_HOST%"=="" if not "%M211_HOST%"=="" set "PRINTUTILBRADY_HOST=%M211_HOST%"
+if "%PRINTUTILBRADY_PORT%"=="" if not "%M211_PORT%"=="" set "PRINTUTILBRADY_PORT=%M211_PORT%"
+if "%PRINTUTILBRADY_HOST%"=="" set "PRINTUTILBRADY_HOST=127.0.0.1"
+if "%PRINTUTILBRADY_PORT%"=="" set "PRINTUTILBRADY_PORT=41211"
+set "URL=http://%PRINTUTILBRADY_HOST%:%PRINTUTILBRADY_PORT%"
 
 where node >nul 2>&1
 if errorlevel 1 (
-  echo m211-labels: Node.js 18+ is required. Install from https://nodejs.org/
+  echo PrintUtilBrady: Node.js 18+ is required. Install from https://nodejs.org/
   pause
   exit /b 1
 )
@@ -22,7 +24,7 @@ if not exist "%APP_DIR%\node_modules\@bradycorporation\brady-web-sdk\dist\bundle
 
 curl -fsS --max-time 1 "%URL%/api/health" >nul 2>&1
 if errorlevel 1 (
-  start "" /B node "%APP_DIR%\server.mjs" > "%TEMP%\m211-labels-server.log" 2>&1
+  start "" /B node "%APP_DIR%\server.mjs" > "%TEMP%\PrintUtilBrady-server.log" 2>&1
   for /L %%i in (1,1,30) do (
     curl -fsS --max-time 1 "%URL%/api/health" >nul 2>&1
     if not errorlevel 1 goto :launch
@@ -43,7 +45,7 @@ for %%B in (
 )
 
 if defined BROWSER (
-  start "" "%BROWSER%" --app="%URL%" --window-size=1360,840
+  start "" "%BROWSER%" --app="%URL%" --window-size=1400,880
 ) else (
   start "" "%URL%"
 )
