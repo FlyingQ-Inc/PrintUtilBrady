@@ -630,6 +630,13 @@ function handleLiveCartridgeCheck(changedProps = []) {
 
   if (physKey === designKey) {
     hasConnectedOnceInSession = true;
+    // Ensure non-customized offsets pick up live SDK OffsetX compensation (e.g. -0.81" on M21-1500-427).
+    if (!state.print.userSetOffset && physical.defaultXOffset && Number(state.print.xOffset) !== Number(physical.defaultXOffset)) {
+      state.print.xOffset = Number(physical.defaultXOffset);
+      saveOffsetsForSupply(physical);
+      syncControlsFromState();
+      persistState();
+    }
     return;
   }
 
@@ -2236,10 +2243,18 @@ async function handlePrint(overrideOpts = {}) {
       return;
     }
 
+    const effectivePrintOpts = { ...snapshotState.print };
+    if (!effectivePrintOpts.userSetOffset && Number(effectivePrintOpts.xOffset) === 0) {
+      const autoOff = Number(physicalSupply?.defaultXOffset || snapshotSupply.defaultXOffset || 0);
+      if (autoOff !== 0) {
+        effectivePrintOpts.xOffset = autoOff;
+      }
+    }
+
     const res = await bridge.printImages(
       concreteSteps.map((s) => s.img),
       {
-        ...snapshotState.print,
+        ...effectivePrintOpts,
         steps: concreteSteps,
         maxSteps: lowTapePairOverride ? 2 : Infinity,
         checkBeforeEach: (liveSnap, chunk, totalSteps, stepIdx) => {
@@ -3431,6 +3446,15 @@ function bindEvents() {
 if (isStaticHost()) {
   const homeLink = $("hostedHomeLink");
   if (homeLink) homeLink.hidden = false;
+}
+// Upgrade stale saved xOffset=0 on self-lam cartridges when user has not manually overridden offset.
+if (!state.print.userSetOffset) {
+  const bootSup = getDesignSupply();
+  if (bootSup.defaultXOffset && Number(state.print.xOffset) !== Number(bootSup.defaultXOffset)) {
+    state.print.xOffset = Number(bootSup.defaultXOffset);
+    saveOffsetsForSupply(bootSup);
+    persistState();
+  }
 }
 setThemeSyncMode(state.themeMode);
 hydrateLogoImage();
