@@ -51,13 +51,17 @@ async function main() {
   }
 
   // Copy Brady Web SDK runtime + WASM + license notices.
-  // Strip Brady's upstream Firebase telemetry key (analytics are disabled at runtime)
-  // so static bundles never trigger GitHub secret-scanning false positives.
+  // Strip Brady's upstream telemetry keys (analytics are disabled at runtime)
+  // so static bundles never trigger GitHub/GitGuardian secret-scanning alerts.
   const sdkOut = path.join(outDir, "sdk");
   await fs.mkdir(sdkOut, { recursive: true });
   let sdkBundle = await fs.readFile(path.join(sdkDist, "bundle.js"), "utf8");
   sdkBundle = sdkBundle.replace(
     /(apiKey\s*:\s*")AIza[0-9A-Za-z_-]{20,}("(?=\s*,\s*authDomain\s*:\s*"sdk-web-prod\.firebaseapp\.com"))/g,
+    '$1disabled$2'
+  );
+  sdkBundle = sdkBundle.replace(
+    /("x-api-key"\s*:\s*")[0-9a-fA-F]{16,}(")/g,
     '$1disabled$2'
   );
   await fs.writeFile(path.join(sdkOut, "bundle.js"), sdkBundle, "utf8");
